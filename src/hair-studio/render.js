@@ -556,7 +556,7 @@ export function strands(base,styled,s,field,fibers=children(base,styled,s),conta
     return true
   }
   const frustum=new T.Frustum(),projection=new T.Matrix4()
-  let bounds,culled
+  let bounds,culled,settle=0,settling=false
   mesh.onAfterRender=()=>{
     if(culled!==undefined){mesh.geometry.instanceCount=culled;culled=undefined}
     restorePreview()
@@ -604,7 +604,16 @@ export function strands(base,styled,s,field,fibers=children(base,styled,s),conta
       const next=!!(live&&preview?.ready)
       if(next!==reduced){reduced=next;motionVersion=undefined}
       if(reduced)far=false
-      if(far===wide&&motionVersion===motion.version&&direction.distanceToSquared(axis)<1e-16)return
+      if(far===wide&&motionVersion===motion.version){
+        const drift=direction.distanceToSquared(axis)
+        if(drift<1e-16)return
+        if(drift<5e-4&&!settling&&viewport&&camera.userData?.studioViewport){
+          clearTimeout(settle)
+          settle=setTimeout(()=>{settling=true;viewport.render()},120)
+          return
+        }
+      }
+      settling=false
       direction.copy(axis)
     }else if(far===wide)return
     wide=far
@@ -688,6 +697,7 @@ export function strands(base,styled,s,field,fibers=children(base,styled,s),conta
     get reduced(){return reduced},
     get refining(){return !!preview?.order.transition.pending},
     get suspended(){return !order},dispose(){
+    clearTimeout(settle)
     useContact()
     volume.dispose();emptySlots.dispose();emptyOffsets.dispose()
     mesh.removeFromParent();guides.removeFromParent();motion.dispose();skin.dispose();material.dispose();suspend();lineGeom.dispose();lineMat.dispose()

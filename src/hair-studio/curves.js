@@ -441,19 +441,111 @@ export function compressSolve(groom,{longLocks=false,comb=false,bangs=false}={})
 
 export function linkFibers(src,fibers){
   const n=src.length/stride
-  const links=new Uint16Array(fibers.length/stride)
+  const links=new Uint16Array(fibers.length/stride),mid=33,tip=stride-3
+  const term=(p,q)=>(fibers[p]-src[q])**2+(fibers[p+1]-src[q+1])**2+(fibers[p+2]-src[q+2])**2
+  const search=linkGrid(src,n),point=new Float64Array(9)
   for(let i=0;i<links.length;i++){
-    let best=Infinity
-    for(let k=0;k<n;k++){
-      let dist=0
-      for(const j of [0,33,stride-3]){
-        const p=i*stride+j,q=k*stride+j
-        dist+=(fibers[p]-src[q])**2+(fibers[p+1]-src[q+1])**2+(fibers[p+2]-src[q+2])**2
-      }
-      if(dist<best){best=dist;links[i]=k}
+    const p=i*stride
+    let best=Infinity,link=0
+    const visit=k=>{
+      const q=k*stride
+      let dist=term(p,q)
+      if(dist>best||dist===best&&k>=link)return
+      dist+=term(p+mid,q+mid)
+      if(dist>best||dist===best&&k>=link)return
+      dist+=term(p+tip,q+tip)
+      if(dist<best||dist===best&&k<link){best=dist;link=k}
     }
+    if(i&&n)visit(links[i-1])
+    for(let s=0;s<9;s++)point[s]=fibers[p+linkStations[s/3|0]+s%3]
+    if(!search||!point.every(Number.isFinite))for(let k=0;k<n;k++)visit(k)
+    else search(point,visit,()=>best)
+    if(best<Infinity)links[i]=link
   }
   return links
+}
+
+const linkStations=[0,33,stride-3]
+function linkGrid(src,n){
+  if(n<32)return null
+  const rows=new Float64Array(n*9),mean=new Float64Array(9)
+  for(let k=0;k<n;k++)for(let s=0;s<9;s++){
+    const v=src[k*stride+linkStations[s/3|0]+s%3]
+    if(!Number.isFinite(v))return null
+    rows[k*9+s]=v
+    mean[s]+=v/n
+  }
+  const cov=new Float64Array(81)
+  for(let k=0;k<n;k++)for(let a=0;a<9;a++)for(let b=0;b<9;b++)
+    cov[a*9+b]+=(rows[k*9+a]-mean[a])*(rows[k*9+b]-mean[b])
+  const axes=[]
+  for(let c=0;c<3;c++){
+    let axis=Float64Array.from({length:9},(_,s)=>1+((s*7+c*3)%9)*.1)
+    for(let pass=0;pass<60;pass++){
+      const next=new Float64Array(9)
+      for(let a=0;a<9;a++)for(let b=0;b<9;b++)next[a]+=cov[a*9+b]*axis[b]
+      for(const u of axes){
+        let dot=0
+        for(let s=0;s<9;s++)dot+=next[s]*u[s]
+        for(let s=0;s<9;s++)next[s]-=dot*u[s]
+      }
+      const norm=Math.hypot(...next)
+      if(!(norm>1e-30))break
+      axis=next.map(v=>v/norm)
+    }
+    for(const u of axes){
+      let dot=0
+      for(let s=0;s<9;s++)dot+=axis[s]*u[s]
+      for(let s=0;s<9;s++)axis[s]-=dot*u[s]
+    }
+    const norm=Math.hypot(...axis)
+    if(!(norm>.5))return null
+    axes.push(axis.map(v=>v/norm))
+  }
+  const project=(row,out)=>{
+    for(let c=0;c<3;c++){
+      let sum=0
+      for(let s=0;s<9;s++)sum+=axes[c][s]*row[s]
+      out[c]=sum
+    }
+    return out
+  }
+  const keys=new Float64Array(n*3),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity]
+  for(let k=0;k<n;k++){
+    project(rows.subarray(k*9,k*9+9),keys.subarray(k*3,k*3+3))
+    for(let c=0;c<3;c++){
+      lo[c]=min(lo[c],keys[k*3+c])
+      hi[c]=max(hi[c],keys[k*3+c])
+    }
+  }
+  const size=max(1e-9,max(...hi.map((v,c)=>v-lo[c]))/Math.cbrt(n/2))
+  const dims=hi.map((v,c)=>Math.floor((v-lo[c])/size)+1),[nx,ny,nz]=dims
+  if(nx*ny*nz>1<<20)return null
+  const bin=(v,c)=>Math.min(dims[c]-1,Math.max(0,Math.floor((v-lo[c])/size)))
+  const slots=new Uint32Array(n),starts=new Uint32Array(nx*ny*nz+1),items=new Uint32Array(n)
+  for(let k=0;k<n;k++){
+    slots[k]=bin(keys[k*3],0)+nx*(bin(keys[k*3+1],1)+ny*bin(keys[k*3+2],2))
+    starts[slots[k]+1]++
+  }
+  for(let c=0;c<nx*ny*nz;c++)starts[c+1]+=starts[c]
+  const fill=starts.slice(0,-1)
+  for(let k=0;k<n;k++)items[fill[slots[k]]++]=k
+  const rings=max(nx,ny,nz),at=new Float64Array(3)
+  return (point,visit,best)=>{
+    project(point,at)
+    const cx=bin(at[0],0),cy=bin(at[1],1),cz=bin(at[2],2)
+    for(let r=0;r<=rings;r++){
+      const bound=max(0,(r-1)*size*(1-1e-6)-1e-9)
+      if(bound*bound>best())return
+      for(let k=max(0,cz-r);k<=min(nz-1,cz+r);k++)for(let j=max(0,cy-r);j<=min(ny-1,cy+r);j++){
+        const row=nx*(j+ny*k),edge=abs(k-cz)===r||abs(j-cy)===r
+        for(let i=max(0,cx-r);i<=min(nx-1,cx+r);i+=edge||i!==cx-r||cx+r>=nx?1:2*r){
+          if(!edge&&i!==cx-r&&i!==cx+r)continue
+          for(let id=starts[row+i];id<starts[row+i+1];id++)visit(items[id])
+        }
+      }
+    }
+  }
 }
 
 // Reuse guide IDs for colour. The mask survives density changes and follows

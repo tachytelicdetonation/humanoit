@@ -63,6 +63,20 @@ export function skeleton(b,axes){
   const rotations=new Float32Array(B*4),joints=new Float32Array(B*3)
   const pos=new Vector3(),r=new Quaternion(),s=new Vector3(),inv=new Matrix4(),u=new Vector3()
   const euler=new Euler(0,0,0,'ZYX'),basis=new Matrix3()
+  const invBind=make(()=>new Matrix4()),bindCenters=new Float64Array(B*3),unit=new Vector3(1,1,1)
+  let bound=false
+  function inverseBind(centers){
+    if(bound){
+      let same=true
+      for(let i=0;i<B*3;i++)if(!Object.is(bindCenters[i],centers[i])){same=false;break}
+      if(same)return
+    }
+    for(let j=0;j<B;j++){
+      for(let c=0;c<3;c++)bindCenters[3*j+c]=centers[3*j+c]
+      invBind[j].compose(u.fromArray(centers,j*3),bind[j],unit).invert()
+    }
+    bound=true
+  }
   function fromAngles(state,angles){
     const absolute=angles.length===4*B
     const input=make(j=>absolute?new Quaternion().fromArray(angles,j*4).normalize():
@@ -76,41 +90,76 @@ export function skeleton(b,axes){
       state[id]=Math.abs(angle)<1e-6?0:angle
     }
   }
-  function evaluate(state,centers,capture=false){
+  function place(j,state,centers,capture){
+    const parent=b.parents[j],a=9*j
+    u.fromArray(centers,j*3)
+    pos.copy(u)
+    if(j)pos.sub(s.fromArray(centers,parent*3)).applyQuaternion(r.copy(bind[parent]).conjugate())
+    pos.x+=100*offsets[a];pos.y+=100*offsets[a+1];pos.z+=100*offsets[a+2]
+    r.multiplyQuaternions(local[j],q[j])
+    s.set(1+offsets[a+6],1+offsets[a+7],1+offsets[a+8])
+    m[j].compose(pos,r,s)
+    if(j)m[j].premultiply(m[parent])
+    if(capture){
+      world[j].copy(r)
+      if(j)world[j].premultiply(world[parent])
+      pos.multiplyScalar(state[580])
+      if(j===1)pos.add(s.fromArray(state,444).multiplyScalar(100*state[580]).applyQuaternion(world[0].clone().invert()))
+      pos.toArray(def,3*j)
+      const rot=inv.makeRotationFromQuaternion(r).elements,d=Math.hypot(rot[0],rot[1])
+      const k=3*(B+j)
+      def[k]=(d>1e-10?Math.atan2(rot[6],rot[10]):0)*180/Math.PI
+      def[k+1]=Math.atan2(-rot[2],d)*180/Math.PI
+      def[k+2]=(d>1e-10?Math.atan2(rot[1],rot[0]):Math.atan2(-rot[4],rot[5]))*180/Math.PI
+      world[j].normalize().toArray(rotations,j*4)
+      basis.setFromMatrix4(m[j]).toArray(linear,j*9)
+      for(let c=0;c<3;c++){
+        scales[3*j+c]=1+offsets[a+6+c]
+        joints[3*j+c]=state[580]*(m[j].elements[12+c]+(j?100*state[444+c]:0))
+      }
+    }
+    const mat=inv.multiplyMatrices(m[j],invBind[j]).elements
+    for(let k=0;k<12;k++)palette[12*j+k]=mat[k+(k/3|0)]
+  }
+  function drive(state){
     offsets.fill(0)
     for(const {j,k,id} of axes)offsets[9*j+3+k]=state[id]
     correct.evaluate(offsets,q,state.subarray(429,444))
-    for(let j=0;j<B;j++){
-      const parent=b.parents[j],a=9*j
-      u.fromArray(centers,j*3)
-      pos.copy(u)
-      if(j)pos.sub(s.fromArray(centers,parent*3)).applyQuaternion(r.copy(bind[parent]).conjugate())
-      pos.x+=100*offsets[a];pos.y+=100*offsets[a+1];pos.z+=100*offsets[a+2]
-      r.multiplyQuaternions(local[j],q[j])
-      s.set(1+offsets[a+6],1+offsets[a+7],1+offsets[a+8])
-      m[j].compose(pos,r,s)
-      world[j].copy(r)
-      if(j){m[j].premultiply(m[parent]);world[j].premultiply(world[parent])}
-      if(capture){
-        pos.multiplyScalar(state[580])
-        if(j===1)pos.add(s.fromArray(state,444).multiplyScalar(100*state[580]).applyQuaternion(world[0].clone().invert()))
-        pos.toArray(def,3*j)
-        const rot=inv.makeRotationFromQuaternion(r).elements,d=Math.hypot(rot[0],rot[1])
-        const k=3*(B+j)
-        def[k]=(d>1e-10?Math.atan2(rot[6],rot[10]):0)*180/Math.PI
-        def[k+1]=Math.atan2(-rot[2],d)*180/Math.PI
-        def[k+2]=(d>1e-10?Math.atan2(rot[1],rot[0]):Math.atan2(-rot[4],rot[5]))*180/Math.PI
-        world[j].normalize().toArray(rotations,j*4)
-        basis.setFromMatrix4(m[j]).toArray(linear,j*9)
-        for(let c=0;c<3;c++){
-          scales[3*j+c]=1+offsets[a+6+c]
-          joints[3*j+c]=state[580]*(m[j].elements[12+c]+(j?100*state[444+c]:0))
-        }
-      }
-      const mat=inv.compose(u,bind[j],s.set(1,1,1)).invert().premultiply(m[j]).elements
-      for(let k=0;k<12;k++)palette[12*j+k]=mat[k+(k/3|0)]
-    }
+  }
+  function evaluate(state,centers,capture=false){
+    drive(state)
+    inverseBind(centers)
+    for(let j=0;j<B;j++)place(j,state,centers,capture)
     return palette
+  }
+  function derivatives(state,centers,ids,h,visit){
+    evaluate(state,centers)
+    const restOffsets=offsets.slice(),restPalette=palette.slice()
+    const restQ=new Float64Array(4*B),restM=new Float64Array(16*B)
+    for(let j=0;j<B;j++){q[j].toArray(restQ,4*j);restM.set(m[j].elements,16*j)}
+    const shifted=state.slice(),dirty=new Uint8Array(B),list=new Int32Array(B)
+    for(const id of ids){
+      shifted[id]+=h
+      drive(shifted)
+      let n=0
+      for(let j=0;j<B;j++){
+        let moved=j>0&&dirty[b.parents[j]]===1
+        for(let t=9*j;!moved&&t<9*j+9;t++)moved=!Object.is(offsets[t],restOffsets[t])
+        if(!moved){
+          const v=q[j],o=4*j
+          moved=!Object.is(v.x,restQ[o])||!Object.is(v.y,restQ[o+1])||!Object.is(v.z,restQ[o+2])||!Object.is(v.w,restQ[o+3])
+        }
+        dirty[j]=moved?1:0
+        if(moved){place(j,shifted,centers,false);list[n++]=j}
+      }
+      visit(id,list,n,palette)
+      for(let t=0;t<n;t++){
+        const j=list[t]
+        m[j].fromArray(restM,16*j)
+        for(let k=12*j;k<12*j+12;k++)palette[k]=restPalette[k]
+      }
+      shifted[id]=state[id]
+    }
   }
   function capture(state,centers){
     evaluate(state,centers,true)
@@ -124,7 +173,7 @@ export function skeleton(b,axes){
       posedDefinition:def.slice(),posedLocalScales:scales.slice(),posedTargets:targets,
       posedActivations:Float32Array.from(correct.weights)}
   }
-  return {evaluate,fromAngles,capture,bind}
+  return {evaluate,derivatives,fromAngles,capture,bind}
 }
 
 export function blendSkin(b,palette){

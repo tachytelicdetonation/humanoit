@@ -9,14 +9,11 @@ const N=581
 function poseJacobian(rig,frame,axes,active){
   const {state,centers,palette}=frame
   const blocks=Array.from({length:centers.length/3},()=>[])
-  const tmp=state.slice(),h=.002
-  for(const {id} of axes){
-    if(!active[id])continue
-    tmp[id]+=h
-    const shifted=rig.evaluate(tmp,centers)
-    tmp[id]=state[id]
-    for(let j=0;j<blocks.length;j++){
-      const a=j*12
+  const ids=axes.filter(({id})=>active[id]).map(({id})=>id),h=.002
+  if(!ids.length)return blocks
+  rig.derivatives(state,centers,ids,h,(id,list,n,shifted)=>{
+    for(let t=0;t<n;t++){
+      const j=list[t],a=j*12
       let max=0
       for(let k=a;k<a+12;k++)max=Math.max(max,Math.abs(shifted[k]-palette[k]))
       if(max<1e-10)continue
@@ -24,7 +21,7 @@ function poseJacobian(rig,frame,axes,active){
       for(let k=0;k<12;k++)d[k]=(shifted[a+k]-palette[a+k])/h
       blocks[j].push({id,d})
     }
-  }
+  })
   return blocks
 }
 
@@ -89,6 +86,8 @@ export function optimizer(b){
     const x=new Float64Array(N),y=new Float64Array(N),z=new Float64Array(N),ids=new Int32Array(N)
     const seen=new Int32Array(N)
     const pose=poseJacobian(rig,frame,axes,active)
+    let shaped=false
+    for(let i=0;i<444&&!shaped;i++)shaped=!!active[i]
     let row=0,cost=0
     // One residual can constrain a point (pin) or distance along a normal
     // (scan). Keep the sparse local basis here, then add its 15 global
@@ -97,7 +96,7 @@ export function optimizer(b){
       const k=i*3,m=4*k
       let count=0
       ++row
-      if(isJoint){
+      if(shaped&&isJoint){
         // A skeleton landmark follows the joint center. Its local shape
         // columns come from the proportion basis rather than the mesh.
         for(let t=0;t<50;t++){
@@ -110,7 +109,7 @@ export function optimizer(b){
           y[id]=u*p[m+1]+v*p[m+4]+w*p[m+7]
           z[id]=u*p[m+2]+v*p[m+5]+w*p[m+8]
         }
-      }else for(let j=b.basisOffsets[i];j<b.basisOffsets[i+1];j++){
+      }else if(shaped)for(let j=b.basisOffsets[i];j<b.basisOffsets[i+1];j++){
         const id=b.basisIds[j],p=j*3
         const u=b.basis[p],v=b.basis[p+1],w=b.basis[p+2]
         ids[count++]=id

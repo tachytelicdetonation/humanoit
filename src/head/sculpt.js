@@ -1,4 +1,5 @@
 import {Quaternion,Vector3} from 'three'
+import {jacobianRow} from '../character/student.js'
 
 // Solve (A^T W A + lambda I) x = A^T W d. Factor once per set of
 // landmarks, then reuse it throughout a drag. A contains only the selected
@@ -31,13 +32,17 @@ function fit(p,ids,pins,lambda){
   const cols=p.modes,rows=3*ids.length
   const a=new Float64Array(cols*rows),weights=new Float64Array(rows)
   const d=new Float64Array(rows),x=new Float64Array(cols)
+  const {student,quant}=p,derivative=student&&new Float32Array(cols)
   for(let i=0;i<ids.length;i++){
     const row=p.row[ids[i]]
     const weight=pins.has(ids[i])?2e4:1
     for(let k=0;k<3;k++){
       const r=3*i+k
       weights[r]=weight
-      for(let j=0;j<cols;j++)a[r*cols+j]=p.pca[3*(j*p.ids.length+row)+k]*p.quant[j]
+      if(student){
+        jacobianRow(student,3*row+k,derivative)
+        for(let j=0;j<cols;j++)a[r*cols+j]=derivative[j]*quant[j]
+      }else for(let j=0;j<cols;j++)a[r*cols+j]=p.pca[3*(j*p.ids.length+row)+k]*quant[j]
     }
   }
   const solve=factor(a,rows,cols,weights,lambda)

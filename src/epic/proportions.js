@@ -1,4 +1,4 @@
-import {clamp,extent,normals,smooth} from '../math/mesh.js'
+import {clamp,extent,smooth} from '../math/mesh.js'
 import {footProportions,footProfile} from './foot-profile.js'
 import {readMeasures} from './tapes.js'
 
@@ -133,5 +133,5 @@ export function shapeProportions(data,rest,settings,version=2){
   for(let i=3;i<joints.length;i+=3)warp(joints,i,data.jointBase,unit)
   const cm=Float32Array.from(positions,x=>x*100)
   const values=readMeasures(data,rest.samples,cm,rest.raw)
-  return {...rest,positions,joints,values,normals:normals(positions,data.triangles)}
+  return {...rest,positions,joints,values}
 }

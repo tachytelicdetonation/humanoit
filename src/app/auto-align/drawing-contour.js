@@ -71,8 +71,9 @@ export function contourSamples(body,positions,observation,triangles=body.triangl
   const lo=rows[0].i,hi=rows.at(-1).i
   const halves=side?null:[line(n),line(n)]
   const profile=side?{front:new Float32Array(n).fill(-Infinity),back:new Float32Array(n).fill(-Infinity)}:null
+  const point={}
   for(let i=0;i<vertices;i++){
-    const point=project(positions,i)
+    project(positions,i,point)
     p[2*i]=point.x-origin.x
     p[2*i+1]=(point.y-origin.y-bottom)/unit
   }

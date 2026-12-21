@@ -8,15 +8,32 @@ import {crossedFaces} from './drawing-intersections.js'
 import {solve} from './solve.js'
 
 const count=32,step=.0025
+const footEdgeCache=new WeakMap()
+function footEdges(body){
+  const {anchor,triangles:t}=body
+  if(!anchor||!t||anchor.length%3)return
+  const cached=footEdgeCache.get(anchor)
+  if(cached?.triangles===t)return cached.entry
+  const low=new Uint8Array(anchor.length/3),edges=[],outside=[]
+  let entry
+  for(let v=0;v<low.length;v++)if(anchor[3*v+1]<.28)low[v]=1;else outside.push(3*v+1)
+  if(t.every(v=>v<low.length)){
+    for(let i=0;i<t.length;i++)if(low[t[i]])edges.push(i)
+    entry={edges:Uint32Array.from(edges),outside:Uint32Array.from(outside)}
+  }
+  footEdgeCache.set(anchor,{triangles:t,entry})
+  return entry
+}
+
 // Keep the two feet separate even in a symmetric solve. A back projection
 // reverses screen left and right. A profile observes their combined depth.
 export function footRows(body,positions,height){
   const rows=Array.from({length:count},()=>[Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity])
-  const t=body.triangles,dy=height*step
-  for(let i=0;i<t.length;i++){
+  const t=body.triangles,dy=height*step,limit=count*dy
+  const visit=i=>{
     const a=t[i]*3,b=t[i%3===2?i-2:i+1]*3
     const lo=positions[a+1],hi=positions[b+1]
-    if(lo>=hi||lo>count*dy)continue
+    if(lo>=hi||lo>limit)return
     for(let j=Math.max(1,Math.ceil(lo/dy));j<=count&&j*dy<hi;j++){
       const u=(j*dy-lo)/(hi-lo),row=rows[j-1]
       const x=positions[a]+u*(positions[b]-positions[a])
@@ -26,6 +43,11 @@ export function footRows(body,positions,height){
       row[4]=Math.min(row[4],z);row[5]=Math.max(row[5],z)
     }
   }
+  const entry=positions.length===body.anchor?.length?footEdges(body):undefined
+  let edges=entry?.edges
+  if(edges)for(const k of entry.outside)if(!(positions[k]>limit)){edges=null;break}
+  if(edges)for(const i of edges)visit(i)
+  else for(let i=0;i<t.length;i++)visit(i)
   return rows
 }
 

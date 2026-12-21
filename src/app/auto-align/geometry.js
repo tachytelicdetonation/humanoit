@@ -74,6 +74,10 @@ export function meshSpan(line,xy,triangles){
     const p=A!==B?edge(a,b):edge(a,c),q=B!==C?edge(b,c):edge(a,c)
     intervals.push(p.d<q.d?[p,q]:[q,p])
   }
+  return connected(intervals,nx,ny)
+}
+
+function connected(intervals,nx,ny){
   intervals.sort((a,b)=>a[0].d-b[0].d)
   let left,right
   for(const [lo,hi] of intervals){
@@ -84,6 +88,56 @@ export function meshSpan(line,xy,triangles){
   }
   if(!left||left.d>0||right.d<0)return
   return {left,right,nx,ny,width:right.d-left.d}
+}
+
+export function meshSpansHorizontal(lines,xy,triangles){
+  const spans=new Array(lines.length)
+  const rows=[]
+  for(let r=0;r<lines.length;r++){
+    const line=lines[r]
+    if(line.nx===1&&line.ny===0&&Number.isFinite(line.y)&&Number.isFinite(line.x))rows.push(r)
+    else spans[r]=meshSpan(line,xy,triangles)
+  }
+  if(!rows.length)return spans
+  for(let i=0;i<xy.length;i++)if(!Number.isFinite(xy[i])){
+    for(const r of rows)spans[r]=meshSpan(lines[r],xy,triangles)
+    return spans
+  }
+  rows.sort((a,b)=>lines[a].y-lines[b].y)
+  const n=rows.length,ys=new Float64Array(n),xs=new Float64Array(n),buckets=Array.from({length:n},()=>[])
+  for(let k=0;k<n;k++){ys[k]=lines[rows[k]].y;xs[k]=lines[rows[k]].x}
+  const lowest=ys[0],highest=ys[n-1]
+  for(let i=0;i<triangles.length;i+=3){
+    const a=triangles[i],b=triangles[i+1],c=triangles[i+2]
+    const ya=xy[2*a+1],yb=xy[2*b+1],yc=xy[2*c+1]
+    const lo=ya<yb?(ya<yc?ya:yc):(yb<yc?yb:yc)
+    if(lo>=highest)continue
+    const hi=ya>yb?(ya>yc?ya:yc):(yb>yc?yb:yc)
+    if(hi<lowest)continue
+    let k=0,top=n
+    while(k<top){
+      const mid=(k+top)>>1
+      if(ys[mid]>lo)top=mid
+      else k=mid+1
+    }
+    for(;k<n&&ys[k]<=hi;k++){
+      const y=ys[k],x=xs[k]
+      const sa=Math.fround((xy[2*a]-x)*0-(ya-y)),sb=Math.fround((xy[2*b]-x)*0-(yb-y)),sc=Math.fround((xy[2*c]-x)*0-(yc-y))
+      const A=sa>0,B=sb>0,C=sc>0
+      if(A===B&&B===C)continue
+      const p=A!==B?crossing(xy,a,b,sa,sb,x,y):crossing(xy,a,c,sa,sc,x,y)
+      const q=B!==C?crossing(xy,b,c,sb,sc,x,y):crossing(xy,a,c,sa,sc,x,y)
+      buckets[k].push(p.d<q.d?[p,q]:[q,p])
+    }
+  }
+  for(let k=0;k<n;k++)spans[rows[k]]=connected(buckets[k],1,0)
+  return spans
+}
+
+function crossing(xy,a,b,sa,sb,x,y){
+  const t=sa/(sa-sb)
+  const u=xy[2*a]*(1-t)+xy[2*b]*t-x,v=xy[2*a+1]*(1-t)+xy[2*b+1]*t-y
+  return {a,b,t,d:u*1+v*0}
 }
 
 // Segmentation blurs the subject into the background. Refine each side

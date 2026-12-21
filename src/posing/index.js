@@ -24,8 +24,26 @@ export function createPoser(data,corrections){
   const parent=new Quaternion(),d=new Float64Array(9*count),t=new Vector3(),r=new Quaternion(),s=new Vector3(),inv=new Matrix4()
   const angles=configure(data),correct=createCorrectives(corrections)
   const clearance=createClearance(data),control=d.slice(),lock=prepareFootLock(data)
+  const invBind=make(()=>new Matrix4()),boundJoints=new Float64Array(count*3),boundRotations=new Float64Array(count*4)
+  let bound=false
   let local
+  function bindFor(rest){
+    const J=rest.joints,R=rest.rotations
+    let same=bound
+    for(let k=0;same&&k<boundJoints.length;k++)same=Object.is(boundJoints[k],J[k])
+    for(let k=0;same&&k<boundRotations.length;k++)same=Object.is(boundRotations[k],R[k])
+    if(same)return
+    for(let k=0;k<boundJoints.length;k++)boundJoints[k]=J[k]
+    for(let k=0;k<boundRotations.length;k++)boundRotations[k]=R[k]
+    for(let i=0;i<count;i++){
+      origin[i].fromArray(J,3*i)
+      bind[i].fromArray(R,4*i).normalize()
+      invBind[i].compose(origin[i],bind[i],s.set(1,1,1)).invert()
+    }
+    bound=true
+  }
   function forward(rest){
+    bindFor(rest)
     for(let i=0;i<count;i++){
       origin[i].fromArray(rest.joints,3*i)
       bind[i].fromArray(rest.rotations,4*i).normalize()
@@ -48,7 +66,7 @@ export function createPoser(data,corrections){
       world[i].normalize().toArray(rotations,4*i)
       const e=mat[i].elements
       joints[i*3]=e[12];joints[i*3+1]=e[13];joints[i*3+2]=e[14]
-      const b=inv.compose(origin[i],bind[i],s.set(1,1,1)).invert().premultiply(mat[i]).elements
+      const b=inv.multiplyMatrices(mat[i],invBind[i]).elements
       for(let j=0;j<3;j++){
         const k=12*i+j*4
         palette[k]=b[j];palette[k+1]=b[j+4];palette[k+2]=b[j+8];palette[k+3]=b[j+12]

@@ -1,5 +1,5 @@
 import {gluteControls,gluteSettings} from '../../epic/glutes.js'
-import {maskEdges,meshSpan,refineEdge} from './geometry.js'
+import {maskEdges,meshSpansHorizontal,refineEdge} from './geometry.js'
 import {solve} from './solve.js'
 
 // One side photo constrains depth but cannot distinguish left and right.
@@ -41,13 +41,15 @@ function observations(body,m,frame){
   }
   const hip=center('thigh'),leg=hip.y-center('calf').y
   if(!(leg>.26&&leg<.65))return []
-  const rows=[]
-  for(let i=-13;i<=11;i++){
-    const axis={x:hip.x,y:hip.y+i*leg/54,nx:1,ny:0}
+  const rows=[],axes=[]
+  for(let i=-13;i<=11;i++)axes.push({x:hip.x,y:hip.y+i*leg/54,nx:1,ny:0})
+  const spans=meshSpansHorizontal(axes,xy,body.triangles)
+  for(let r=0,i=-13;i<=11;r++,i++){
+    const axis=axes[r]
     const x=(axis.x-placement.x)/placement.height,y=(axis.y-placement.y)/placement.height-.5
     const mask=maskEdges({...axis,x,y},inside)
     if(!mask)continue
-    const span=meshSpan(axis,xy,body.triangles)
+    const span=spans[r]
     if(!span||Math.abs(span.left.d-mask.lo*placement.height)>.05)continue
     // Skip a model arm or hand crossing the projected rear edge.
     const j=3*span.right.a
@@ -69,8 +71,9 @@ export async function fitGlutes(state,body,side,model,scores,baseline,progress){
   const before=scores(initial)
   function errors(m){
     const {xy}=side.hipFrame(m)
-    return rows.map(({axis,target})=>{
-      const span=meshSpan(axis,xy,body.triangles)
+    const spans=meshSpansHorizontal(rows.map(r=>r.axis),xy,body.triangles)
+    return rows.map(({target},r)=>{
+      const span=spans[r]
       return span?1000*(span.right.d-target):60
     })
   }

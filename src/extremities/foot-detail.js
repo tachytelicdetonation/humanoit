@@ -3,7 +3,6 @@
 import {toes,toeLabels} from './controls.js'
 import {dorsalContours} from './dorsal-contours.js'
 import {createToeOcclusion} from './toe-occlusion.js'
-import {normals} from '../math/mesh.js'
 
 const toeTone=toes.flatMap((id,i)=>[
   [id+'Lightness',toeLabels[i]+' lightness',0,-50,50],
@@ -76,6 +75,31 @@ export function checkedFootDetail(input){
 const clamp=x=>Math.min(1,Math.max(0,x))
 const fade=(x,a,b)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t)}
 const bell=x=>Math.exp(-x*x)
+function vertexSet(faces){
+  const seen=new Set()
+  for(const v of faces)seen.add(v)
+  return Uint32Array.from(seen,i=>3*i)
+}
+
+function regionNormals(positions,triangles,out,vertices,cleared){
+  for(const k of cleared){out[k]=0;out[k+1]=0;out[k+2]=0}
+  for(let k=0;k<triangles.length;k+=3){
+    const i=3*triangles[k],j=3*triangles[k+1],l=3*triangles[k+2]
+    const ax=positions[j]-positions[i],ay=positions[j+1]-positions[i+1],az=positions[j+2]-positions[i+2]
+    const bx=positions[l]-positions[i],by=positions[l+1]-positions[i+1],bz=positions[l+2]-positions[i+2]
+    const x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx
+    out[i]+=x;out[i+1]+=y;out[i+2]+=z
+    out[j]+=x;out[j+1]+=y;out[j+2]+=z
+    out[l]+=x;out[l+1]+=y;out[l+2]+=z
+  }
+  for(const i of vertices){
+    const x=out[i],y=out[i+1],z=out[i+2]
+    const inv=1/(Math.sqrt(x*x+y*y+z*z)||1)
+    out[i]*=inv;out[i+1]*=inv;out[i+2]*=inv
+  }
+  return out
+}
+
 function distance(p,i,j){
   const x=p[i]-p[j],y=p[i+1]-p[j+1],z=p[i+2]-p[j+2]
   return Math.sqrt(x*x+y*y+z*z)
@@ -288,11 +312,13 @@ export function createFootDetail({body,mesh,rest=body.anchor,settings=sourceFoot
   for(const tendon of tendons)fitTendon(tendon,rest)
   const left=forefoot(ref,1),right=forefoot(ref,-1)
   const normal=new Float32Array(ref.length)
+  const regionVertices=vertexSet(triangles)
+  let cleared=regionVertices
   // Extended tendon paths may reach the dorsal toe caps. At their
   // roots, opposing web walls can be separated by less than a single
   // mesh edge. Fade extension on the sides and underside in bind space.
   if(Object.values(sides).some(d=>d.toeExtensors||d.outerSweep)){
-    normals(ref,triangles,normal)
+    regionNormals(ref,triangles,normal,regionVertices,cleared)
     for(const p of points){
       if(!p.d.toeExtensors&&!p.d.outerSweep)continue
       const {j}=p
@@ -311,7 +337,7 @@ export function createFootDetail({body,mesh,rest=body.anchor,settings=sourceFoot
   }
   // A displaced point also changes the normals of its immediate neighbours.
   // Include all incident faces in their original order, even across the edge.
-  let affected,faces
+  let affected,faces,faceVertices
   function shade(positions,source,out){
     if(!affected){
       const ring=new Set(triangles),list=[]
@@ -321,8 +347,10 @@ export function createFootDetail({body,mesh,rest=body.anchor,settings=sourceFoot
       }
       affected=Uint32Array.from(ring,i=>i*3)
       faces=Uint32Array.from(list)
+      faceVertices=vertexSet(faces)
+      cleared=faceVertices
     }
-    normals(positions,faces,normal)
+    regionNormals(positions,faces,normal,faceVertices,cleared)
     out.set(source)
     for(const k of affected){
       out[k]=normal[k];out[k+1]=normal[k+1];out[k+2]=normal[k+2]
@@ -341,7 +369,7 @@ export function createFootDetail({body,mesh,rest=body.anchor,settings=sourceFoot
   function toeShadows(positions){
     if(!occlude)return
     if(positions){
-      normals(positions,triangles,normal)
+      regionNormals(positions,triangles,normal,regionVertices,cleared)
       occlude(positions,normal,shadow)
     }
     for(const {i,d} of points)visibility.array[visibility.itemSize*i+2]=positions?shadow[i]*.01*d.toeOcclusion:0
@@ -350,7 +378,7 @@ export function createFootDetail({body,mesh,rest=body.anchor,settings=sourceFoot
   let lastTime
   function update({positions,pressure,time=0,covered=false,digits}){
     // Input must be the fresh posed mesh, before this layer's displacement.
-    normals(positions,triangles,normal)
+    regionNormals(positions,triangles,normal,regionVertices,cleared)
     const lBend=left(positions),rBend=right(positions)
     const dt=time-lastTime
     lastTime=time

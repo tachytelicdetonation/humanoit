@@ -10,25 +10,72 @@ const shell=.00054,search=.0035
 // A curled fifth toe can fold against its own web before meeting the
 // fourth. Limit the gather by the remaining transverse clearance to the
 // less mobile proximal skin, accounting for how both endpoints move.
+function projectionWindow(p,ks,value){
+  const n=ks.length,raw=new Float64Array(n),order=new Int32Array(n),keys=new Float64Array(n)
+  for(let t=0;t<n;t++){
+    raw[t]=value(ks[t])
+    if(!Number.isFinite(raw[t]))return
+    order[t]=t
+  }
+  order.sort((a,b)=>raw[a]-raw[b])
+  for(let t=0;t<n;t++)keys[t]=raw[order[t]]
+  return {order,keys}
+}
+
+function windowStart(keys,value){
+  let lo=0,hi=keys.length
+  while(lo<hi){
+    const mid=(lo+hi)>>1
+    if(keys[mid]<value)lo=mid+1
+    else hi=mid
+  }
+  return lo
+}
+
+function finiteAt(p,ks){
+  for(const k of ks)if(!Number.isFinite(p[k])||!Number.isFinite(p[k+1])||!Number.isFinite(p[k+2]))return false
+  return true
+}
+
+function widestAxis(p,ks){
+  let best=0,size=-1
+  for(let c=0;c<3;c++){
+    let lo=Infinity,hi=-Infinity
+    for(const k of ks){lo=Math.min(lo,p[k+c]);hi=Math.max(hi,p[k+c])}
+    if(hi-lo>size){size=hi-lo;best=c}
+  }
+  return best
+}
+
 export function webLimit(ray){
   const tip=ray.surface.filter(v=>v.rayWeight>.75)
   const base=ray.surface.filter(v=>v.rayWeight<.5)
+  const tipKs=tip.map(v=>v.k),baseKs=base.map(v=>v.k),radius=.006*(1+1e-9)
   return (p,{x,y,z},travel)=>{
     const demand=travel
+    const pair=(a,b)=>{
+      const i=a.k,j=b.k
+      const dx=p[i]-p[j],dy=p[i+1]-p[j+1],dz=p[i+2]-p[j+2]
+      const distance=dx*dx+dy*dy+dz*dz
+      if(distance>.006**2)return
+      const along=dx*x+dy*y+dz*z
+      if(along<=0)return
+      const lateral=Math.sqrt(Math.max(0,distance-along*along))
+      if(lateral>=.0011)return
+      const gap=Math.max(0,along-.00046)/(a.rayWeight-b.rayWeight)
+      travel=Math.max(travel,demand+smooth(.0011,.00042,lateral)*(-gap-demand))
+    }
+    const finite=finiteAt(p,tipKs)&&finiteAt(p,baseKs)&&[x,y,z].every(Number.isFinite)
+    const c=finite?widestAxis(p,baseKs):0
+    const window=finite&&projectionWindow(p,baseKs,k=>p[k+c])
+    if(!window){
+      for(const a of tip)for(const b of base)pair(a,b)
+      return travel
+    }
+    const {order,keys}=window
     for(const a of tip){
-      const i=a.k
-      for(const b of base){
-        const j=b.k
-        const dx=p[i]-p[j],dy=p[i+1]-p[j+1],dz=p[i+2]-p[j+2]
-        const distance=dx*dx+dy*dy+dz*dz
-        if(distance>.006**2)continue
-        const along=dx*x+dy*y+dz*z
-        if(along<=0)continue
-        const lateral=Math.sqrt(Math.max(0,distance-along*along))
-        if(lateral>=.0011)continue
-        const gap=Math.max(0,along-.00046)/(a.rayWeight-b.rayWeight)
-        travel=Math.max(travel,demand+smooth(.0011,.00042,lateral)*(-gap-demand))
-      }
+      const center=p[a.k+c]
+      for(let t=windowStart(keys,center-radius);t<keys.length&&keys[t]<=center+radius;t++)pair(a,base[order[t]])
     }
     return travel
   }

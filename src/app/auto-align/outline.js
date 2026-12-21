@@ -1,4 +1,4 @@
-import {maskEdges,meshSpan,mix,refineEdge} from './geometry.js'
+import {maskEdges,meshSpansHorizontal,mix,refineEdge} from './geometry.js'
 
 // Rows are anchored in calibrated camera metres, independent of viewport zoom.
 // The two signed edge distances separate center drift from section thickness.
@@ -24,15 +24,20 @@ export function outlineRows(body,m,views){
     }
     if(torso<.23||leg<.15)continue
     const side=view.angle==='Side'
+    const axes=[]
     for(let i=side?-20:0;i<=44;i++){
       const t=i/40
       const {x,y}=i<0?mix(hip,knee,-t*1.15):mix(hip,neck,t)
+      axes.push({x,y,nx:1,ny:0,station:i})
+    }
+    const spans=meshSpansHorizontal(axes,xy,frame.triangles??body.triangles)
+    for(let r=0;r<axes.length;r++){
       // Keep the hip-to-neck sampling index even when an earlier span is
       // missing. Independent fits can expose different sets of rows.
-      const axis={x,y,nx:1,ny:0,station:i}
+      const axis=axes[r],{x,y,station:i}=axis
       const u=(x-p.x)/p.height,v=(y-p.y)/p.height-.5
       const edges=maskEdges({...axis,x:u,y:v},frame.inside)
-      const span=meshSpan(axis,xy,frame.triangles??body.triangles)
+      const span=spans[r]
       // Drag targets must have coordinates on the editable body.
       if(!span||[span.left,span.right].some(e=>e.a>=body.vertexCount||e.b>=body.vertexCount))continue
       const region=i<-9?'Upper thigh':i<5?'Seat':i<19?'Waist':i<32?'Chest':i<39?'Shoulder':'Neck'

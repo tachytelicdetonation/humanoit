@@ -1,6 +1,6 @@
 import {pinned} from '../fit-targets.js'
 import {neckSections} from '../../survey/neck.js'
-import {maskEdges,meshSpan,refineEdge} from './geometry.js'
+import {maskEdges,meshSpansHorizontal,refineEdge} from './geometry.js'
 import {solve} from './solve.js'
 import {improvesOutline} from './silhouette.js'
 
@@ -57,12 +57,17 @@ export async function fitNeck(body,state,modes,side,model,scores,support,baselin
   const lines=[]
   // Probe from the nape down to the rear shoulder. Only the levels
   // between the jaw and collar can constrain the throat as well.
+  const axes=[]
   for(let i=-9;i<=21;i++){
     const y=base.y-i*.008,x=base.x+(head.x-base.x)*(y-base.y)/(head.y-base.y)
-    const axis={x,y,nx:1,ny:0}
+    axes.push({x,y,nx:1,ny:0})
+  }
+  const spans=meshSpansHorizontal(axes,xy,body.triangles)
+  for(let r=0,i=-9;i<=21;r++,i++){
+    const axis=axes[r],{x,y}=axis
     const u=(x-placement.x)/placement.height,v=(y-placement.y)/placement.height-.5
     const photo=maskEdges({...axis,x:u,y:v},inside)
-    const span=meshSpan(axis,xy,body.triangles)
+    const span=spans[r]
     if(!photo||!span)continue
     const lo=(refineEdge(frame,u+photo.lo,v,-1)-u)*placement.height
     const hi=(refineEdge(frame,u+photo.hi,v,1)-u)*placement.height
@@ -146,8 +151,9 @@ export async function fitNeck(body,state,modes,side,model,scores,support,baselin
     // The outer contour can switch from neck to blade even if each
     // strip is smooth in isolation. Limit the bend at that handoff.
     let previous,angle
-    for(const {axis,lo,hi,throat,chest} of lines){
-      const span=meshSpan(axis,xy,body.triangles)
+    const spans=meshSpansHorizontal(lines.map(l=>l.axis),xy,body.triangles)
+    for(let r=0;r<lines.length;r++){
+      const {axis,lo,hi,throat,chest}=lines[r],span=spans[r]
       add(span?span.right.d-hi:.06)
       const right=span&&axis.x+span.right.d
       if(right!=null&&previous&&previous.y-axis.y<.009){

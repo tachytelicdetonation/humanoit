@@ -43,7 +43,7 @@ export function createBindCleanup(data){
     landmark(s,.1821,1.257,-.037),landmark(s,.1788,1.255,-.034),
     landmark(s,.187,.007,.1625),landmark(s,.186,.008,.1624)
   ])
-  return function clean(rest,{sectionFolds=false}={}){
+  return function clean(rest,{sectionFolds=false,shade=true}={}){
     const src=rest.positions,p=src.slice()
     const pressure=stamps.map(([a,b,c,d],side)=>{
       const s=side?-1:1
@@ -70,6 +70,6 @@ export function createBindCleanup(data){
       if(crease)p[i+1]+=(a[i+1]-src[i+1]+y)*w*crease
       p[i+2]+=(a[i+2]-src[i+2]+z)*pressureWeight
     }
-    return {...rest,positions:p,normals:normals(p,data.triangles)}
+    return shade?{...rest,positions:p,normals:normals(p,data.triangles)}:{...rest,positions:p}
   }
 }

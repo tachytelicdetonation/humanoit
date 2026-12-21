@@ -113,9 +113,9 @@ export function drawingView(body,pair,mask,stature,offset,inspect=false,visible)
   }
   if(c)setCamera(c)
   function projected(m){
-    const a=new Float32Array(2*m.positions.length/3)
+    const a=new Float32Array(2*m.positions.length/3),p={}
     for(let i=0;i<a.length/2;i++){
-      const p=project(m.positions,i)
+      project(m.positions,i,p)
       a[2*i]=p.x;a[2*i+1]=p.y
     }
     return a

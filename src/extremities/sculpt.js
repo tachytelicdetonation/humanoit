@@ -1,7 +1,7 @@
 // Map anatomical controls to the fitted DNA skeleton and the welded surface.
 // Prefixes include half-angle, joint-pad and tendon helper bones.
 import {Quaternion,Vector3} from 'three'
-import {clamp,smooth,topology,normals} from '../math/mesh.js'
+import {clamp,smooth,topology} from '../math/mesh.js'
 import {fingerProportions,fingerSections,thumbWeb} from './finger-shape.js'
 import {footProportions,footPadding} from './foot-shape.js'
 import {applyToeGaps} from './foot-shape-gaps.js'
@@ -492,6 +492,6 @@ export function createDigitSculpt(data){
         applyToeGaps(site,c,positions,joints,frame.across,data.triangles,fitted)
       }
     }
-    return {...rest,positions,joints,rotations,normals:normals(positions,data.triangles)}
+    return {...rest,positions,joints,rotations}
   }
 }

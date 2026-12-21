@@ -25,6 +25,43 @@ import {templates} from '../posing/templates.js'
 export const poses={study:'Studio',relaxed:'Relaxed',a:'A-pose',t:'T-pose',contrapposto:'Contrapposto',stride:'Stride',squat:'Squat',reach:'Reach',
   ...Object.fromEntries(Object.entries(templates).map(([id,v])=>[id,v.label]))}
 export const groups=bodyGroups
+const restKeys=new Set(['source','prior','sourceRaw','blend','solved','detail','head'])
+function poseKey(poseId,options){
+  if(options.previewSkin)return
+  const plain={}
+  let valid=true
+  for(const k in options)if(!restKeys.has(k))plain[k]=options[k]
+  const key=JSON.stringify([poseId,plain],(k,v)=>{
+    if(typeof v==='function'||typeof v==='bigint'||typeof v==='symbol'||v instanceof Map||v instanceof Set||typeof v==='number'&&!Number.isFinite(v))valid=false
+    return v
+  })
+  return valid?key:undefined
+}
+const posedBuffers=['positions','joints','rotations','normals','localTRS','skinMatrices']
+function lazyNormals(rest,source,triangles){
+  const out={...rest}
+  let value
+  Object.defineProperty(out,'normals',{enumerable:true,configurable:true,
+    get:()=>value??=normals(source,triangles),
+    set:v=>{Object.defineProperty(out,'normals',{value:v,writable:true,enumerable:true,configurable:true})}})
+  return out
+}
+function snapshot(frame){
+  return posedBuffers.map(k=>{
+    const v=frame[k]
+    return ArrayBuffer.isView(v)?[v,v.slice()]:[v,v]
+  })
+}
+function unchanged(posed){
+  for(let j=0;j<posedBuffers.length;j++){
+    const [v,copy]=posed.buffers[j]
+    if(posed.frame[posedBuffers[j]]!==v)return false
+    if(v===copy)continue
+    if(v.length!==copy.length)return false
+    for(let i=0;i<v.length;i++)if(v[i]!==copy[i])return false
+  }
+  return true
+}
 export async function loadEpic(options={}){
   const [data,poseSkin]=await Promise.all([
     readEpic({...options,onProgress:f=>options.onProgress?.(f*.8)}),
@@ -37,7 +74,7 @@ export async function loadEpic(options={}){
   const solve=identityMixer(data,fitter,presets)
   const normal=new Float32Array(data.base.length)
   let key='',rest,head,loadingHead,fitKey='',base,anatomyKey='',anatomy,digitKey,digitRest,contourKey,contourRest
-  let native,loadingNative
+  let native,loadingNative,posed,anatomySource,digitSource,contourSource
   async function enableReference(){
     if(native)return native
     loadingNative??=import('./native.js').then(mod=>mod.createNativeBody(data,{shape:fitter,rangeFor:ranges})).then(mod=>{
@@ -90,7 +127,11 @@ export async function loadEpic(options={}){
         }
       }
       if(options.detail?.sections)anatomy=fitSections(data,anatomy,options.detail)
-      if(options.clean??!reference)anatomy=clean(anatomy,{sectionFolds:!!options.detail?.sections})
+      anatomySource=null
+      if(options.clean??!reference){
+        anatomy=clean(anatomy,{sectionFolds:!!options.detail?.sections,shade:false})
+        anatomySource=anatomy.positions
+      }
       // Section edits move surface anchors. The survey's profile pass
       // preserves them and only core-driven twist joints need updating.
       if(options.detail?.sections||anatomy.surveyCorrection){
@@ -101,7 +142,9 @@ export async function loadEpic(options={}){
         if(solved!==joints)for(const [id] of data.dependent)
           joints.set(solved.subarray(id*3,id*3+3),id*3)
       }
+      const unshaped=anatomy
       anatomy=shapeTorso(data,anatomy,breasts,glutes,native,preview)
+      if(anatomy.normals!==unshaped.normals)anatomySource=null
       anatomyKey=shapeKey
     }
     // Match the effective controls read by the rest sculpt, including local
@@ -113,11 +156,13 @@ export async function loadEpic(options={}){
     if(sculptKey!==digitKey){
       digitRest=options.digits?digits.sculpt(anatomy,options.digits):anatomy
       digitRest=shapeProportions(data,digitRest,proportions,proportionVersion)
+      digitSource=digitRest===anatomy?anatomySource:digitRest.positions
       digitKey=sculptKey
     }
     const profileKey=JSON.stringify([sculptKey,localContours])
     if(profileKey!==contourKey){
       contourRest=shapeContour(data,digitRest,localContours)
+      contourSource=contourRest===digitRest?digitSource:null
       contourKey=profileKey
     }
     const facePreview=options.posePreview?.face
@@ -125,16 +170,22 @@ export async function loadEpic(options={}){
     if(cache!==key){
       rest=contourRest
       if(head&&options.head)rest=head.apply(rest,options.head,!!options.inspectTeeth,facePreview)
+      if(contourSource)rest=lazyNormals(rest,contourSource,data.triangles)
       key=cache
     }
+    const memo=!preview&&!options.posePreview?poseKey(poseId,options):undefined
+    if(memo!==undefined&&posed?.key===memo&&posed.rest===rest&&posed.contourRest===contourRest&&posed.base===base&&unchanged(posed))return {...posed.frame}
+    posed=undefined
     const opts=options.digits?{...options,angles:digits.angles(options.digits,options.angles,poseId,options.amount)}:options
     if(preview?.skin)opts.previewSkin=preview.skin
     const out=digits.finish(pose(rest,poseId,opts),options.digits,{rest,ground:options.ground!==false,footContact:options.footContact})
     if(preview)preview.skin=out.skin
     poseTorso(data,rest,out,preview??options.posePreview)
     const n=normals(out.positions,data.triangles,normal)
-    return {...out,seated:poseId==='sitting'&&(options.amount??1)>.99,digits:options.digits,head:rest.head,normals:n,restPositions:rest.positions,restBodyPositions:contourRest.positions,restJoints:rest.joints,restRotations:rest.rotations,
+    const frame={...out,seated:poseId==='sitting'&&(options.amount??1)>.99,digits:options.digits,head:rest.head,normals:n,restPositions:rest.positions,restBodyPositions:contourRest.positions,restJoints:rest.joints,restRotations:rest.rotations,
       shinDefinition:shinGain(options.detail),creatorValues:base.values,creatorSamples:base.samples,values:rest.values,samples:rest.samples,stature:rest.stature,raw:rest.raw,globals:rest.globals,rest}
+    if(memo!==undefined)posed={key:memo,rest,contourRest,base,frame:{...frame},buffers:snapshot(frame)}
+    return frame
   }
   if(options.native??(!options.bytes&&typeof window!=='undefined'))await enableReference()
   options.onProgress?.(1)

@@ -4,7 +4,65 @@ import {MeshBVH} from 'three-mesh-bvh'
 // Several adjoining articular surfaces of the fitted source atlas overlap
 // in neutral. Reserve space only around those facets, before rigid binding.
 // The private source buffers remain unchanged.
+const seatedCache=new WeakMap()
 export function seatCortex(parts){
+  const cached=seatedCache.get(parts)
+  if(cached&&cached.sources.length===parts.length&&cached.sources.every((s,i)=>s.part===parts[i]&&s.pts===parts[i].pts&&s.faces===parts[i].faces&&s.kind===parts[i].kind&&s.joint===parts[i].joint&&s.name===parts[i].name&&s.id===parts[i].id))return cached.fitted
+  const fitted=seat(parts)
+  seatedCache.set(parts,{fitted,sources:parts.map(part=>({part,pts:part.pts,faces:part.faces,kind:part.kind,joint:part.joint,name:part.name,id:part.id}))})
+  return fitted
+}
+
+function blend(pts,seated,reach,result,j,order,m){
+  let x=0,y=0,z=0,w=0
+  for(let t=0;t<m;t++){
+    const k=order?3*order[t]:3*t
+    const dx=pts[j]-pts[k],dy=pts[j+1]-pts[k+1],dz=pts[j+2]-pts[k+2]
+    const r=1-(dx*dx+dy*dy+dz*dz)/(reach*reach)
+    if(r<=0)continue
+    w+=r*r
+    x+=(seated[k]-pts[k])*r*r
+    y+=(seated[k+1]-pts[k+1])*r*r
+    z+=(seated[k+2]-pts[k+2])*r*r
+  }
+  result[j]+=x/w
+  result[j+1]+=y/w
+  result[j+2]+=z/w
+}
+
+function diffuse(pts,seated,reach){
+  const result=pts.slice(),n=pts.length/3
+  const size=reach*(1+1e-9),cx=new Int32Array(n),cy=new Int32Array(n),cz=new Int32Array(n)
+  let bounded=Number.isFinite(size)&&size>0
+  for(let i=0;bounded&&i<n;i++){
+    const x=Math.floor(pts[3*i]/size),y=Math.floor(pts[3*i+1]/size),z=Math.floor(pts[3*i+2]/size)
+    if(!(Math.abs(x)<2000&&Math.abs(y)<2000&&Math.abs(z)<2000))bounded=false
+    cx[i]=x;cy[i]=y;cz[i]=z
+  }
+  if(!bounded){
+    for(let j=0;j<result.length;j+=3)blend(pts,seated,reach,result,j,null,n)
+    return result
+  }
+  const cells=new Map()
+  for(let i=0;i<n;i++){
+    const key=(cx[i]*4096+cy[i])*4096+cz[i]
+    let list=cells.get(key)
+    if(!list)cells.set(key,list=[])
+    list.push(i)
+  }
+  for(const members of cells.values()){
+    const i0=members[0],near=[]
+    for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++){
+      const list=cells.get(((cx[i0]+a)*4096+cy[i0]+b)*4096+cz[i0]+c)
+      if(list)for(const k of list)near.push(k)
+    }
+    const order=Int32Array.from(near).sort()
+    for(const i of members)blend(pts,seated,reach,result,3*i,order,order.length)
+  }
+  return result
+}
+
+function seat(parts){
   const bones=parts.filter(p=>p.kind==='bone').map(p=>{
     const g=new BufferGeometry()
     g.setAttribute('position',new BufferAttribute(p.pts,3))
@@ -47,22 +105,7 @@ export function seatCortex(parts){
     }
     // The atlas contains some tiny facets. Diffuse displacement in
     // millimetres, not by vertex count, so seats do not invert them.
-    const result=p.pts.slice(),reach=p.joint===0?8:4
-    for(let j=0;j<result.length;j+=3){
-      let x=0,y=0,z=0,w=0
-      for(let k=0;k<result.length;k+=3){
-        const dx=p.pts[j]-p.pts[k],dy=p.pts[j+1]-p.pts[k+1],dz=p.pts[j+2]-p.pts[k+2]
-        const r=1-(dx*dx+dy*dy+dz*dz)/(reach*reach)
-        if(r<=0)continue
-        w+=r*r
-        x+=(seated[k]-p.pts[k])*r*r
-        y+=(seated[k+1]-p.pts[k+1])*r*r
-        z+=(seated[k+2]-p.pts[k+2])*r*r
-      }
-      result[j]+=x/w
-      result[j+1]+=y/w
-      result[j+2]+=z/w
-    }
+    const result=diffuse(p.pts,seated,p.joint===0?8:4)
     // In very slender facets a sub-millimetre difference in displacement
     // can reverse the winding. Relax only those differential offsets.
     const faceNormal=(arr,i,out)=>{

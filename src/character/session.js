@@ -10,7 +10,12 @@ export function session(get){
       const model=isolatedModel(spec,calibration,Object.fromEntries(networks.map((n,i)=>[n,layers[i]])))
       Object.assign(model.body,{layoutBytes:layout,nativeOnly:true,liningFaces:new Uint32Array(lining.buffer)})
       const {mean,mask,patches}=model.head
-      model.fitting={mean,mask,patches:patches.map(p=>({...p,origin:p.origin.slice()}))}
+      const copyPatch=p=>{
+        const out=Object.defineProperties({},Object.getOwnPropertyDescriptors(p))
+        out.origin=p.origin.slice()
+        return out
+      }
+      model.fitting={mean,mask,patches:patches.map(copyPatch)}
       model.face=model.head
       return model
     }).catch(error=>{pending=undefined;throw error})

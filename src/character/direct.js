@@ -37,8 +37,12 @@ export async function readComponent(id,signal){
     const model=await session(get)
     signal?.throwIfAborted()
     if(!Object.hasOwn(model,id))throw Error('Unknown character component')
-    const component={...model[id]}
-    if(component.patches)component.patches=component.patches.map(p=>({...p,origin:p.origin.slice()}))
+    const component=Object.defineProperties({},Object.getOwnPropertyDescriptors(model[id]))
+    if(component.patches)component.patches=component.patches.map(p=>{
+      const out=Object.defineProperties({},Object.getOwnPropertyDescriptors(p))
+      out.origin=p.origin.slice()
+      return out
+    })
     return component
   }
   const [parameters,support,surface,layout]=await Promise.all([

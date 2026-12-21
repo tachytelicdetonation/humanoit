@@ -73,9 +73,10 @@ function settle(p,value){
 }
 
 function deferBasis(p,layer){
+  let cached
   Object.defineProperty(p,'pca',{enumerable:true,configurable:true,
-    get(){return settle(this,jacobian(layer))},
-    set(value){if(value!==undefined)settle(this,value)}})
+    get(){return settle(this,cached??=jacobian(layer))},
+    set(value){if(value!==undefined){cached=value;settle(this,value)}}})
 }
 
 export function predictSurface(body,raw,out){

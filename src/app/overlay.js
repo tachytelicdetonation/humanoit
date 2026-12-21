@@ -32,8 +32,17 @@ export function overlay(ctx,root){
   root.append(svg)
   const pose=poseGizmo(ctx,root)
   const v=new T.Vector3(),p=new T.Vector3(),facing=new T.Vector3(),cam=new T.Vector3(),normal=new T.Vector3(),rc=new T.Raycaster()
-  let width,height,position,dragging=false,hover=null,wheel=''
+  let width=svg.clientWidth,height=svg.clientHeight,position,dragging=false,hover=null,wheel=''
   let dragKey,brushCursor,brushRadius,brushPointer,brushVertex,brushMessage,cancelBrush
+  let markup=''
+  const measure=()=>{
+    const w=svg.clientWidth,h=svg.clientHeight
+    const changed=w!==width||h!==height
+    width=w;height=h
+    return changed
+  }
+  const sizes=new ResizeObserver(()=>{if(measure()&&ctx.stage?.model&&ctx.model)paint()})
+  sizes.observe(svg)
   const clearCursor=viewportCursor(ctx.stage.orbit,ctx)
   const pick=landmarkPicker(ctx,root,()=>dragging)
   function pos(x,y,z){
@@ -276,8 +285,9 @@ export function overlay(ctx,root){
     if(ctx.dom.references.active||ctx.fullImage||!posing(ctx)||ctx.poseBones===false)pose.draw(false)
     if(!ctx.stage?.model||!ctx.model)return
     if(ctx.dom.references.active)return ctx.dom.references.paintRig()
-    width=svg.clientWidth;height=svg.clientHeight;position=ctx.stage.figure.group.position
-    svg.innerHTML=ctx.fullImage||blocksRigEdit(ctx.s,ctx.tab,ctx.sub)?'':ruler()+tapes()+skeleton()+bodyRegions()+head()+digitMeasure()+wheel
+    position=ctx.stage.figure.group.position
+    const next=ctx.fullImage||blocksRigEdit(ctx.s,ctx.tab,ctx.sub)?'':ruler()+tapes()+skeleton()+bodyRegions()+head()+digitMeasure()+wheel
+    if(next!==markup){svg.innerHTML=next;markup=next}
     root.classList.toggle('adding',ctx.tab==='Face'&&['Sculpt','Precision'].includes(ctx.sub)&&ctx.adding)
   }
   function blendDrag(event,region=null){
@@ -407,7 +417,7 @@ export function overlay(ctx,root){
       window.removeEventListener('blur',end);window.removeEventListener('keydown',end,true)
       orbit.enabled=enabled;dragging=false;dragKey=undefined
       if(edited&&e.type!=='pointerup'&&ctx.pending){
-        ctx.s.head=ctx.pending.s.head;ctx.pending=null
+        ctx.s.head=structuredClone(ctx.pending.s.head);ctx.pending=null
         ctx.draw();ctx.panel(true);ctx.repaint()
       }
       else if(edited)ctx.edit(()=>{},'end',{panel:!sculpt})
@@ -497,7 +507,7 @@ export function overlay(ctx,root){
   root.addEventListener('pointerleave',brushHover)
   return {paint,skeleton,pose,hover(id,redraw=true){hover=id;if(redraw)paint()},dispose(){
     cancelBrush?.()
-    clearCursor();pick.dispose();pose.dispose();svg.remove();root.removeEventListener('pointerdown',add,true)
+    clearCursor();pick.dispose();pose.dispose();sizes.disconnect();svg.remove();root.removeEventListener('pointerdown',add,true)
     root.removeEventListener('pointermove',brushHover);root.removeEventListener('pointerleave',brushHover)
   }}
 }

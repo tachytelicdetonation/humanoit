@@ -2,9 +2,9 @@ import {checkPipelines,isFillPipeline} from '../studio/preview-pipelines.js'
 import {checkContour} from '../epic/contour.js'
 import {checkProportions} from '../epic/proportions.js'
 import {checkNeckFit} from '../survey/neck.js'
-import {tx} from './project-library.js'
+import {tx,projectSummary} from './project-library.js'
 import {athleticKey} from '../epic/definition.js'
-export {listProjects} from './project-library.js'
+export {listProjects,readSavedProject} from './project-library.js'
 import {voiceSlot,checkVoice} from '../motion/voice.js'
 import {restProfile} from '../extremities/rest-profile.js'
 import {checkedFootDetail} from '../extremities/foot-detail.js'
@@ -384,8 +384,10 @@ export async function saveProject(state,thumb,id=crypto.randomUUID(),copyHistory
       copyRecent(t.objectStore('assets'),state.hairHistoryId,id)
       state={...state,hairHistoryId:id}
     }
-    return projects.put({id,updated:Date.now(),thumb,state,cloth},id)
-  },copyHistory?['assets']:[])
+    const row={id,updated:Date.now(),thumb,state,cloth}
+    t.objectStore('projectIndex').put(projectSummary(row),id)
+    return projects.put(row,id)
+  },copyHistory?['projectIndex','assets']:['projectIndex'])
   return id
 }
 // A completed preview can fill in the cache beside the saved settings.
@@ -408,7 +410,10 @@ export async function cacheClothPreview(project,id,drape){
   })
   fit.preview=drape
 }
-export const removeProject=id=>tx('projects','readwrite',t=>t.delete(id))
+export const removeProject=id=>tx('projects','readwrite',(projects,t)=>{
+  t.objectStore('projectIndex').delete(id)
+  return projects.delete(id)
+},['projectIndex'])
 // String keys with a prefix cannot collide with content-addressed assets.
 // Store only a recipe, a thumbnail and a reference to the immutable wig.
 export async function listHairstyles(){

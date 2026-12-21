@@ -29,9 +29,9 @@ class PreviewOrbit extends OrbitControls {
 
 // The contact shadow takes five passes. Both feet remain planted in the
 // standing routines, including the live phase before the bake arrives.
-export function updateFloorShadow(floor,geometry,frame,last,now,group){
+export function updateFloorShadow(floor,geometry,frame,last,now,group,look){
   if(!floor.floor.visible)return 0
-  const playback=frame.blendPreview||isDynamicFrame(frame)
+  const playback=frame.blendPreview||isDynamicFrame(frame)||!!look?.bodyEditing
   if(playback&&last&&now-last<100)return last
   floor.refresh(geometry,group,frame.preview)
   return playback?now:0
@@ -140,7 +140,7 @@ export async function createStage(host,body,{panOnDrag=false}={}){
   }
   let baseDistance=5,cameraState,cropDepth=0,cropGate=0,lensFar=camera.far
   const viewport=host.classList.contains('canvas-host')?host.parentElement:null
-  const screenX=new T.Vector3()
+  const screenX=new T.Vector3(),placed=new T.Vector3(NaN,NaN,NaN)
   const onRender=new Set(),onUpdate=new Set()
   function spacing(){
     const first=figure.geometry.boundingBox,other=reference?.figure.geometry.boundingBox
@@ -220,7 +220,7 @@ export async function createStage(host,body,{panOnDrag=false}={}){
       camera.updateProjectionMatrix()
     }
   }
-  let preview=null,orbitFrame=0,lastFloor=0
+  let preview=null,orbitFrame=0,lastFloor=0,shownBackground
   function render({studioOnly=false}={}){
     if(!ready)return
     if(orbitFrame){cancelAnimationFrame(orbitFrame);orbitFrame=0}
@@ -232,7 +232,10 @@ export async function createStage(host,body,{panOnDrag=false}={}){
       for(const node of [reference.figure.group,reference.floor.floor,reference.wire.lines])node.position.set(screenX.x,node.position.y,screenX.z)
       for(const node of [figure.group,floor.floor,wire.lines])node.position.set(-screenX.x,node.position.y,-screenX.z)
       seat.group.position.x=figure.group.position.x
-      renderer.shadowMap.needsUpdate=true
+      if(!(placed.distanceToSquared(screenX)<=1e-8)){
+        placed.copy(screenX)
+        renderer.shadowMap.needsUpdate=true
+      }
     }
     // Keep the live camera marked for all deferred temporal samples.
     // Stills, board views and library portraits use their full detail.
@@ -329,6 +332,7 @@ export async function createStage(host,body,{panOnDrag=false}={}){
     shadow.surface.uniforms.deep.value=floor.surface.uniforms.deep.value
     scene.add(other.group,topology.lines)
     reference=next
+    placed.set(NaN,NaN,NaN)
     frame()
   }
   function previewSurface(frame){
@@ -362,9 +366,11 @@ export async function createStage(host,body,{panOnDrag=false}={}){
     if(reference)reference.figure.surface.keyDisk.update(diskScale,light.activeKey)
     const backdrop=solidBackdrop(look)
     const deep=backdrop?new T.Color(backdrop).getHSL({}).l<.28:mood.deep>.5
-    host.parentElement.dataset.tone=deep?'dark':'light'
+    const tone=deep?'dark':'light',parent=host.parentElement
+    if(parent.dataset.tone!==tone)parent.dataset.tone=tone
     // As with the mood gradients, leave exported transparent pixels intact.
-    host.style.background=backdrop||mood.bg
+    const background=backdrop||mood.bg
+    if(background!==shownBackground){host.style.background=background;shownBackground=background}
     floor.surface.uniforms.deep.value=mood.deep
     if(reference){
       reference.floor.surface.uniforms.deep.value=mood.deep
@@ -375,7 +381,7 @@ export async function createStage(host,body,{panOnDrag=false}={}){
     if(reference)reference.floor.floor.visible=floor.floor.visible
     // A local edit above the ground leaves the contact patch alone.
     // Keep the main shadow live and refresh ground contact on release.
-    if(!look.fixedGround)lastFloor=updateFloorShadow(floor,figure.geometry,m,lastFloor,performance.now(),figure.group)
+    if(!look.fixedGround)lastFloor=updateFloorShadow(floor,figure.geometry,m,lastFloor,performance.now(),figure.group,look)
     renderer.shadowMap.needsUpdate=true
     ready=true
     if(fit)frame()

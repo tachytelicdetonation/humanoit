@@ -56,7 +56,7 @@ export function assistantRecovery(ctx,workspace,dirty){
     async function write(){
       // Freeze the committed edit before another command or gesture can
       // change it. IndexedDB orders transactions on the same object store.
-      const state=ctx.snapshot(true)
+      const state=ctx.frozen(true)
       const row={updated:Date.now(),source:identity(origin,state),revision:revision(origin),state}
       if(!origin.file&&!origin.id)row.base=structuredClone(origin.state)
       if(history.state?.assistantRecovery!==key||!origin.file&&!origin.id&&history.state.workspace?.preset!==state.preset){

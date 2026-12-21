@@ -20,34 +20,51 @@ export async function bitmap(bytes){
   }
   return image
 }
-function texture(images,kind,maxTextureSize,forceSize){
+const fills=['#ffffff','#8080ff','#80ffff']
+function canvas2d(width,height,fill){
+  const target=document.createElement('canvas')
+  target.width=width;target.height=height
+  const g=target.getContext('2d',{alpha:false})
+  g.fillStyle=fill
+  g.fillRect(0,0,width,height)
+  g.imageSmoothingQuality='high'
+  return {target,g}
+}
+const release=target=>{target.width=target.height=1}
+function texture(images,maxTextureSize){
   const source=images.flat().filter(Boolean)
   if(!source.length)return
-  const size=forceSize??Math.min(4096,maxTextureSize>>1,Math.max(...source.map(x=>Math.max(x.width,x.height))))
-  const target=document.createElement('canvas')
-  target.width=2*size;target.height=size
-  const g=target.getContext('2d',{alpha:false})
-  g.fillStyle=kind===0?'#ffffff':kind===1?'#8080ff':'#80ffff'
-  g.fillRect(0,0,target.width,size)
-  g.imageSmoothingQuality='high'
-  for(let i=0;i<2;i++){
-    if(!images[i].some(Boolean))continue
-    if(kind<2)g.drawImage(images[i][0],i*size,0,size,size)
-    else{
-      const combined=g.getImageData(i*size,0,size,size)
-      for(let j=0;j<3;j++)if(images[i][j]){
-        g.drawImage(images[i][j],i*size,0,size,size)
-        const data=g.getImageData(i*size,0,size,size).data
-        for(let k=0;k<data.length;k+=4)combined.data[k+j]=data[k]
-      }
-      g.putImageData(combined,i*size,0)
-    }
-  }
+  const size=Math.min(4096,maxTextureSize>>1,Math.max(...source.map(x=>Math.max(x.width,x.height))))
+  const {target,g}=canvas2d(2*size,size,fills[0])
+  for(let i=0;i<2;i++)if(images[i][0])g.drawImage(images[i][0],i*size,0,size,size)
   const map=new T.CanvasTexture(target)
-  map.name=['Custom base color','Custom tangent normal','Custom roughness cavity occlusion'][kind]
-  if(kind===0)map.colorSpace=T.SRGBColorSpace
+  map.name='Custom base color'
+  map.colorSpace=T.SRGBColorSpace
   map.anisotropy=4
   return map
+}
+function normalPixels(rows,size,out,offset){
+  const {target,g}=canvas2d(2*size,size,fills[1])
+  for(let i=0;i<2;i++)if(rows[i][0])g.drawImage(rows[i][0],i*size,0,size,size)
+  out.set(g.getImageData(0,0,2*size,size).data,offset)
+  release(target)
+}
+function surfacePixels(rows,size,out,offset){
+  const end=offset+8*size*size
+  for(let k=offset;k<end;k+=4){out[k]=128;out[k+1]=out[k+2]=out[k+3]=255}
+  for(let i=0;i<2;i++){
+    if(!rows[i].some(Boolean))continue
+    const {target,g}=canvas2d(size,size,fills[2])
+    for(let j=0;j<3;j++)if(rows[i][j]){
+      g.drawImage(rows[i][j],0,0,size,size)
+      const data=g.getImageData(0,0,size,size).data
+      for(let y=0,k=0;y<size;y++){
+        let o=offset+4*(2*size*y+i*size)+j
+        for(let x=0;x<size;x++,k+=4,o+=4)out[o]=data[k]
+      }
+    }
+    release(target)
+  }
 }
 function reliefMaps(groups,maxTextureSize){
   const layers=[groups.map(r=>r.slice(1,2)),groups.map(r=>r.slice(2,5))]
@@ -57,14 +74,8 @@ function reliefMaps(groups,maxTextureSize){
   const supported=layers.map(rows=>rows.flat().some(Boolean))
   const depth=supported.filter(Boolean).length
   const data=new Uint8Array(8*size*size*depth)
-  for(const [i,rows] of layers.entries()){
-    if(!supported[i])continue
-    const layer=texture(rows,i+1,maxTextureSize,size)
-    const canvas=layer.image
-    data.set(canvas.getContext('2d').getImageData(0,0,2*size,size).data,i&&supported[0]?8*size*size:0)
-    canvas.width=canvas.height=1
-    layer.dispose()
-  }
+  if(supported[0])normalPixels(layers[0],size,data,0)
+  if(supported[1])surfacePixels(layers[1],size,data,supported[0]?8*size*size:0)
   const map=new T.DataArrayTexture(data,2*size,size,depth)
   map.name='Custom tangent and surface detail'
   map.generateMipmaps=true;map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter
@@ -101,11 +112,14 @@ export function createOverrides(){
     const slots=[...(main!==primaryKey?primary:[]),...(next!==key?layerSlots:[])].filter(id=>attachments[id])
     const items={},maps=[]
     try{
-      for(const id of slots)items[id]=await bitmap(await getAsset(attachments[id].id))
+      const decoded=await Promise.allSettled(slots.map(async id=>bitmap(await getAsset(attachments[id].id))))
+      for(const [i,result] of decoded.entries())if(result.status==='fulfilled')items[slots[i]]=result.value
+      const failed=decoded.find(result=>result.status==='rejected')
+      if(failed)throw failed.reason
       const groups=main!==primaryKey?tiles.map(tile=>channels.map(c=>items['map'+tile+c])):null
       let relief
       if(groups){
-        maps.push(texture(groups.map(row=>row.slice(0,1)),0,maxTextureSize))
+        maps.push(texture(groups.map(row=>row.slice(0,1)),maxTextureSize))
         relief=reliefMaps(groups,maxTextureSize)
         maps.push(relief.map)
       }

@@ -89,7 +89,7 @@ if(process.env.WIZARD_BROWSER==='1'){
       const {assistantRecovery}=await import('/controller.js')
       const origin={id:'saved-browser-project',updated:42}
       const ctx={origin,assistant:{control:false,linked:true},s:{engine:'epic',preset:'neutral',change:0},
-        snapshot(){return structuredClone(this.s)},warnings:[],notify(message){this.warnings.push(message)}}
+        frozen(){return structuredClone(this.s)},warnings:[],notify(message){this.warnings.push(message)}}
       const recovery=assistantRecovery(ctx,()=>({id:origin.id}),()=>ctx.s.change!==0)
       history.replaceState({wizardOpen:true},'')
       ctx.s.change=1

@@ -36,7 +36,7 @@ import {startPrecision} from './precision-panel.js'
 import {rangeDialog} from './range-report.js'
 import {shell,pages,libraryOverlay} from './shell.js'
 import {project} from './models.js'
-import {normalizeProject,lastSavedProject,rememberSavedProject,legacyDraft,listProjects,saveProject,saveOutfit,removeProject,saveAsset,readProject,needsPrivateCopy,labelOf,bundle,projectFilename} from './storage.js'
+import {normalizeProject,lastSavedProject,rememberSavedProject,legacyDraft,listProjects,readSavedProject,saveProject,saveOutfit,removeProject,saveAsset,readProject,needsPrivateCopy,labelOf,bundle,projectFilename} from './storage.js'
 import {bindRuntime,engineFor,openPreset,stateFor} from './runtime.js'
 import {editorSession} from '../automation/session.js'
 import {projectWorkspace,previousWorkspace,readWorkspaceProject} from './projects.js'
@@ -44,8 +44,10 @@ import {bindDialogs} from './dialogs.js'
 import {h,span,button,$,readFile,download,slug} from './ui.js'
 import {preference} from './preferences.js'
 import {capture,thumbnail} from './photo.js'
+import {freeze,sameValue} from './snapshots.js'
 
 const clone=structuredClone
+let frozen
 const query=new URLSearchParams(location.search)
 const requestedFile=query.get('project')
 // A file link opens the saved character, even if this tab last showed a
@@ -153,7 +155,14 @@ const ctx={
     ctx.redo.length=0
     ctx.files.recovery.changed()
   },
-  checkpoint(){return {s:ctx.snapshot(),origin:ctx.origin}},
+  frozen(includeView=false){
+    const s={...ctx.s}
+    if(includeView&&ctx.view&&!ctx.comparing)s.viewpoint=ctx.view.save(ctx.crop,ctx.crop==='eyes'?ctx.eyeSelection||'both':ctx.side)
+    if(s.engine==='epic'&&ctx.model?.raw&&Object.keys(s.targets).length)s.solved=Array.from(ctx.model.raw)
+    frozen=freeze(s,frozen)
+    return frozen
+  },
+  checkpoint(){return {s:ctx.frozen(),origin:ctx.origin}},
   editPolish(write,phase){
     // Switching out of clay/wire still requires a scene update. Color alone
     // leaves the body, floor shadows, wardrobe and plate geometry intact.
@@ -178,7 +187,7 @@ const ctx={
       // Gaze edits can come from Eyes, Expression, Precision or the raw rig.
       if(goal&&goal===ctx.gazeGoal&&gazeChanged(ctx.pending.s.head,ctx.s.head))ctx.gazeGoal=null
       if(isRigged(ctx.pending.s)&&identityKey(ctx.s)!==identityKey(ctx.pending.s)){
-        ctx.s=ctx.pending.s;ctx.pending=null
+        ctx.s=clone(ctx.pending.s);ctx.pending=null
         ctx.panel(true);ctx.repaint();ctx.notify(lockMessage)
         return
       }
@@ -251,7 +260,8 @@ const ctx={
       }
       if(end){
         ctx.rebounds=false
-        if(JSON.stringify(ctx.pending.s)!==JSON.stringify(ctx.snapshot()))ctx.remember(ctx.pending)
+        const before=ctx.pending.s,after=ctx.frozen()
+        if(after!==before&&!sameValue(before,after))ctx.remember(ctx.pending)
         ctx.pending=null
         if(panel)ctx.panel(true)
       }
@@ -264,7 +274,7 @@ const ctx={
   abortEdit(err){
     ctx.bodyPreview=null;ctx.measurements.cancel()
     const snapshot=ctx.pending;ctx.pending=null
-    if(snapshot){ctx.s=snapshot.s;ctx.draw(false,false,true);ctx.panel(true);ctx.repaint()}
+    if(snapshot){ctx.s=clone(snapshot.s);ctx.draw(false,false,true);ctx.panel(true);ctx.repaint()}
     ctx.error(err)
   },
   async setup(state,{fit=true,restore=false,id,origin,tab,sub,keep=false,newProject=false,fresh=false,assistantSignal}={}){
@@ -377,7 +387,7 @@ const ctx={
       return true
     }catch(e){
       restoreTests()
-      await ctx.setup(prev.s,{origin:prev.origin,fit:false,restore:true})
+      await ctx.setup(clone(prev.s),{origin:prev.origin,fit:false,restore:true})
       throw e
     }
   },
@@ -399,7 +409,7 @@ const ctx={
         ctx.dom.toast.classList.remove('show')
       }catch(e){
         restoreTests()
-        await ctx.setup(last.s,{fit:false,origin:last.origin,restore:true})
+        await ctx.setup(clone(last.s),{fit:false,origin:last.origin,restore:true})
         throw e
       }
     })
@@ -436,7 +446,7 @@ const ctx={
       const thumb=await ctx.motion.still(()=>thumbnail(ctx))
       const savedId=await saveProject(snapshot,thumb,id,fork,cloth)
       if(asNew&&ctx.origin.file){
-        ctx.saved=await listProjects()
+        ctx.saved=await listProjects(ctx.saveId)
         ctx.collection='saved';ctx.query=''
         ctx.dom.library()
         ctx.notify('Saved a browser preset. The workspace file stays open.')
@@ -449,7 +459,7 @@ const ctx={
         catch{recentError=true}
         if(ctx.tab==='Clothing'&&ctx.sub==='Library')ctx.panel(true)
       }
-      ctx.saved=await listProjects()
+      ctx.saved=await listProjects(savedId)
       // Use the exact revision that IndexedDB committed. A second Date.now()
       // differs from the version read back on reload.
       const point=resetPoint(snapshot,ctx.saved.find(row=>row.id===savedId))
@@ -473,7 +483,7 @@ const ctx={
         if(origin.id===item.id)Object.assign(origin,{id:undefined,updated:undefined})
       }
       ctx.repaint()
-      ctx.saved=await listProjects();ctx.dom.library()
+      ctx.saved=await listProjects(ctx.saveId);ctx.dom.library()
       ctx.notify('Removed saved copy')
     })
   },
@@ -771,19 +781,24 @@ const ctx={
     const tab=ctx.tab,base=ctx.origin.state
     const label=all?'Project':tab==='Hair'?ctx.sub:tab
     return ctx.task('Resetting '+label+'…',async()=>{
-      const current=ctx.snapshot()
+      const current=ctx.frozen()
       const state=all?clone(base):restoreTab(clone(current),base,tab,ctx.sub,ctx.body.head)
-      if(JSON.stringify(current)===JSON.stringify(state))return ctx.notify(label+' already matches the '+ctx.resetLabel)
+      if(sameValue(current,state))return ctx.notify(label+' already matches the '+ctx.resetLabel)
       if(!await ctx.replace(state,{id:ctx.saveId,fit:false,keep:true,restore:true,resetFace:all||tab==='Face'}))return
       ctx.notify(label+' restored to '+ctx.resetLabel+' · Undo to bring back edits')
     })
   }
 }
 ctx.footLift=footLift(ctx)
+let eyeShadow=-Infinity
 ctx.eyes=eyePlayback(()=>ctx.stage.renderer.domElement,sample=>{
   if(!ctx.stage||ctx.loading&&sample||ctx.motion?.active||ctx.model?.head?.inspectTeeth)return
   if(ctx.stage.figure.animateEyes(sample,ctx.s.head)){
-    ctx.stage.renderer.shadowMap.needsUpdate=true
+    const now=performance.now()
+    if(!sample||!(now-eyeShadow<100)){
+      eyeShadow=sample?now:-Infinity
+      ctx.stage.renderer.shadowMap.needsUpdate=true
+    }
     ctx.stage.render()
   }
 })
@@ -800,6 +815,8 @@ window.addEventListener('humanoit-library-installed',()=>{
   else refreshAccessories()
 })
 bindDialogs(ctx)
+const savedMenu=ctx.savedMenu
+ctx.savedMenu=async(anchor,item)=>savedMenu(anchor,await readSavedProject(item.id).catch(()=>null)??item)
 ctx.files=projectWorkspace(ctx)
 ctx.assistant=editorSession(ctx)
 export async function start(choice){
@@ -815,9 +832,11 @@ export async function start(choice){
     if(hint.textContent!==message)hint.textContent=message
   }
   try{
-    ctx.saved=await listProjects().catch(()=>[])
+    const saved=await listProjects().catch(()=>[])
     const workspace=choice||(requestedFile?{file:requestedFile}:previousWorkspace())
-    const record=workspace?.id?ctx.saved.find(row=>row.id===workspace.id):workspace?null:lastSavedProject(ctx.saved)
+    const target=workspace?.id?saved.find(row=>row.id===workspace.id):workspace?null:lastSavedProject(saved)
+    ctx.saved=target?await listProjects(target.id).catch(()=>saved):saved
+    const record=target&&ctx.saved.find(row=>row.id===target.id&&row!==target)
     const prev=record?.state
     let origin
     const key=params.get('source')==='creator'?'neutral':params.get('preset')||choice?.preset||preview?.key

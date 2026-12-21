@@ -5,6 +5,7 @@ import {resetPoint} from './reset.js'
 import {thumbnail} from './photo.js'
 import {projectStore,recordVisit} from './project-catalog.js'
 import {assistantRecovery} from './assistant-recovery.js'
+import {freeze,sameValue} from './snapshots.js'
 const selection='humanoit.workspace'
 
 export function previousWorkspace(){
@@ -39,17 +40,14 @@ export async function readWorkspaceProject(file,library,folderId=projectStore.id
 
 // Compare at project transitions and committed assistant edits. Solver output
 // is derived when targets are pinned. Camera navigation is not a character edit.
-function fingerprint(state){
-  const {solved,...doc}=state
-  if(!Object.keys(state.targets).length)doc.solved=solved
-  return JSON.stringify(doc)
-}
+const solvedOf=state=>Object.keys(state.targets).length?undefined:state.solved
+const sameDocument=(a,b)=>sameValue(a,b,'solved')&&sameValue(solvedOf(a),solvedOf(b))
 export function projectWorkspace(ctx){
   const clean=new WeakMap()
-  const dirty=()=>!!ctx.origin?.migration||clean.has(ctx.origin)&&fingerprint(ctx.s)!==clean.get(ctx.origin)
+  const dirty=()=>!!ctx.origin?.migration||clean.has(ctx.origin)&&!sameDocument(ctx.s,clean.get(ctx.origin))
   const recovery=assistantRecovery(ctx,workspace,dirty)
   function mark(base=ctx.s){
-    clean.set(ctx.origin,fingerprint(base))
+    clean.set(ctx.origin,freeze(base,clean.get(ctx.origin)))
     recovery.discard(ctx.origin)
   }
   function workspace(){
@@ -200,6 +198,8 @@ export function projectWorkspace(ctx){
   async function mount(next,assistantSignal){
     const {state,origin,id,tab,sub,tabs={},undo=[],redo=[],collection='studio',prevCollection='studio',query=''}=next
     Object.assign(ctx,{tabs,undo,redo,collection,prevCollection,query})
+    const savedId=origin?.id??id
+    if(savedId&&!ctx.saved.find(row=>row.id===savedId)?.cloth)ctx.saved=await listProjects(savedId).catch(()=>ctx.saved)
     await ctx.setup(state,{origin,id,tab,sub,fresh:next.fresh,newProject:true,keep:!!next.undo,assistantSignal})
   }
   const activate=state=>switchSession({parked:state})
@@ -251,7 +251,7 @@ export function projectWorkspace(ctx){
         return switchSession({parked},false,assistantSignal)
       }
       if(id){
-        ctx.saved=await listProjects()
+        ctx.saved=await listProjects(id)
         const item=ctx.saved.find(saved=>saved.id===id)
         if(!item)throw Error('Browser save unavailable. Refresh the project list.')
         const state=normalizeProject(item.state,(await engineFor(item.state.engine)).library)

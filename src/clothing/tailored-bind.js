@@ -4,7 +4,7 @@ import {bodyColliders} from './cloth-contact.js'
 // A sparse lattice keeps overlapping trim, stitching, buttons and underlying
 // fabric together. Each occupied corner follows the underlying skin triangle
 // plus its offset rotated by the dominant local joint.
-export function bind(body,ref,p,tree=bodyColliders({triangles:body.triangles},ref)[0].tree){
+export function bind(body,ref,p,tree=bodyColliders(body,ref)[0].tree){
   const stride=.022,t=body.triangles
   const {offsets,jointIds,weights}=ref.skin
   const cells=[],ids=new Map(),corners=new Uint32Array(p.length/3*8),blend=new Float32Array(corners.length)

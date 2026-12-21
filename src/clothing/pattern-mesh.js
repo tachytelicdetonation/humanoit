@@ -178,23 +178,48 @@ function triangulate(points,spacing,pins,marks){
   const x0=Math.min(...x),x1=Math.max(...x),y0=Math.min(...y),y1=Math.max(...y)
   if((x1-x0)*(y1-y0)>spacing*spacing*40000)limit()
   const minD=(spacing*.56)**2
-  function clear(p){
-    let inside=false
-    for(let i=0,j=boundary-1;i<boundary;j=i++){
-      const a=points[i],b=points[j]
-      if((a.y>p.y)!==(b.y>p.y)&&p.x<a.x+(b.x-a.x)*(p.y-a.y)/(b.y-a.y))inside=!inside
+  const reach=spacing*.56*(1+1e-9)+1e-9,size=Math.max(spacing,1e-6)
+  const nx=Math.max(1,Math.min(1024,Math.ceil((x1-x0)/size))),ny=Math.max(1,Math.min(1024,Math.ceil((y1-y0)/size)))
+  const sx=nx/((x1-x0)||1),sy=ny/((y1-y0)||1)
+  const column=x=>clamp(Math.floor((x-x0)*sx),0,nx-1),line=y=>clamp(Math.floor((y-y0)*sy),0,ny-1)
+  const near=Array.from({length:nx*ny},()=>[]),nearPins=Array.from({length:nx*ny},()=>[])
+  function bin(cells,id,lx,ly,hx,hy){
+    const i0=column(lx-reach),i1=column(hx+reach),j0=line(ly-reach),j1=line(hy+reach)
+    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)cells[j*nx+i].push(id)
+  }
+  for(let i=0,j=boundary-1;i<boundary;j=i++){
+    const a=points[i],b=points[j]
+    bin(near,i,Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y))
+  }
+  attachments.forEach((pin,k)=>bin(nearPins,k,pin.x,pin.y,pin.x,pin.y))
+  function clear(p,inside){
+    const cell=line(p.y)*nx+column(p.x)
+    for(const i of near[cell]){
+      const a=points[i],b=points[i?i-1:boundary-1]
       const dx=b.x-a.x,dy=b.y-a.y
       const t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1),0,1)
       if((a.x+dx*t-p.x)**2+(a.y+dy*t-p.y)**2<minD)return false
     }
-    for(const pin of attachments)if((pin.x-p.x)**2+(pin.y-p.y)**2<minD)return false
+    for(const k of nearPins[cell]){
+      const pin=attachments[k]
+      if((pin.x-p.x)**2+(pin.y-p.y)**2<minD)return false
+    }
     return inside
   }
-  const dx=spacing,dy=spacing*Math.sqrt(.75)
+  const dx=spacing,dy=spacing*Math.sqrt(.75),crossings=[]
   for(let row=1;y0+row*dy<y1;row++){
+    const y=y0+row*dy
+    crossings.length=0
+    for(let i=0,j=boundary-1;i<boundary;j=i++){
+      const a=points[i],b=points[j]
+      if((a.y>y)!==(b.y>y))crossings.push(a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y))
+    }
+    crossings.sort((a,b)=>a-b)
+    let passed=0
     for(let col=1;x0+col*dx<x1+dx;col++){
-      const p={x:x0+(col-.5*(row%2))*dx,y:y0+row*dy}
-      if(clear(p))place(p)
+      const p={x:x0+(col-.5*(row%2))*dx,y}
+      while(passed<crossings.length&&crossings[passed]<=p.x)passed++
+      if(clear(p,(crossings.length-passed)%2===1))place(p)
     }
   }
   const indices=[]
@@ -204,6 +229,20 @@ function triangulate(points,spacing,pins,marks){
   }
   if(indices.length!==3*(2*points.length-2-boundary))throw Error('Invalid panel surface. Check overlapping edges.')
   return {indices,ids}
+}
+
+function hemBins(points,boundary){
+  let lo=Infinity,hi=-Infinity
+  for(let j=0;j<boundary;j++){lo=Math.min(lo,points[j].x);hi=Math.max(hi,points[j].x)}
+  const n=Math.max(1,Math.min(4096,boundary)),scale=n/((hi-lo)||1)
+  const bin=x=>clamp(Math.floor((x-lo)*scale),0,n-1)
+  const bins=Array.from({length:n},()=>[])
+  for(let j=0;j<boundary;j++){
+    const a=points[j],b=points[(j+1)%boundary]
+    for(let k=bin(Math.min(a.x,b.x));k<=bin(Math.max(a.x,b.x));k++)bins[k].push(j)
+  }
+  const none=[]
+  return x=>x<lo||x>hi?none:bins[bin(x)]
 }
 
 export function meshPattern(pattern,options={}){
@@ -249,12 +288,13 @@ export function meshPattern(pattern,options={}){
     const skirt=pattern.kind==='skirt'
     const p0=project(points[0]),p1=project({x:points[0].x,y:points[0].y+1})
     const metres=Math.hypot(p1.u-p0.u,p1.v-p0.v)
+    const hems=skirt?hemBins(points,boundary):null
     for(const pt of points){
       const {x,y,z,u,v}=project(pt)
       positions.push(x,y,z);rest.push(u,v);panelIds.push(index)
       if(skirt){
         let hem=pt.y
-        for(let j=0;j<boundary;j++){
+        for(const j of hems(pt.x)){
           const a=points[j],b=points[(j+1)%boundary]
           if(pt.x<Math.min(a.x,b.x)||pt.x>Math.max(a.x,b.x))continue
           if(a.x===b.x)hem=Math.max(hem,a.y,b.y)

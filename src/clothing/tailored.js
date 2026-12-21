@@ -11,6 +11,7 @@ import {cutKey,drapeKey,fitKey,fullFitKey,readDrape} from './drape.js'
 import {bind} from './tailored-bind.js'
 import {createPoser} from '../posing/index.js'
 import {bodyColliders} from './cloth-contact.js'
+import {encode} from './nedo.js'
 import {stretchCuts,cutPanels,project} from './stretch-fit.js'
 import {normals} from '../math/mesh.js'
 import {jacketBody} from './jacket-body.js'
@@ -37,7 +38,6 @@ export function fittingPose(body,model){
 // buffers once per gesture, leaving the pattern, pins and drape untouched.
 export function garmentPreview(body,model,base,groups,shells){
   const ref={positions:base,rotations:model.rotations,skin:model.skin}
-  let tree
   const surfaces=[]
   for(const group of groups)group.traverseVisible(mesh=>{
     if(!mesh.isMesh)return
@@ -63,10 +63,7 @@ export function garmentPreview(body,model,base,groups,shells){
           }
           if(!near)return
         }
-        if(!fitted){
-          tree??=bodyColliders({triangles:body.triangles},ref)[0].tree
-          update=bind(body,ref,p,tree).surface
-        }
+        if(!fitted)update=bind(body,ref,p).surface
         out=p.slice()
         shade=n&&index?n.slice():null
       }
@@ -87,7 +84,6 @@ export function garmentPreview(body,model,base,groups,shells){
 export function createTailored(body,item,{refresh,identity,prepared}={}){
   const group=new Group(),pins=new Map()
   let key,geometry,rest,ref,mesh,cut,pose,collar,base,positions,strain,cloth,last,drag,peak=0,dirty=false
-  const support={triangles:body.triangles}
   let contacts,previewPositions,previewNormals,worker
   function cancelFit(){
     worker?.terminate()
@@ -139,8 +135,8 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
         start.every((x,i)=>Math.abs(x-rotations[i])<1e-5),
       input:{
         type:item.type,positions:Array.from(pinIds.length?positions:unbaked),
-        indices:Array.from(cut.indices),groups:cut.groups,bodyPositions:Array.from(last),
-        bodyIndices:Array.from(body.triangles),pins:pinIds,
+        indices:encode(Uint32Array.from(cut.indices)),groups:cut.groups,bodyPositions:encode(Float32Array.from(last)),
+        bodyIndices:encode(Uint32Array.from(body.triangles)),pins:pinIds,
         ...(supports.length?{supports:supports.map(layer=>layer.contactSurface())}:{}),
         physical:Object.fromEntries(Object.entries(item.regions).map(([name,r])=>[name,r.physical]))
       }
@@ -300,7 +296,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
         collar?.(frame,base)
         nightDesigns[item.type]?.pose?.(cut,ref,frame,body,base,item)
       }
-      const tree=bodyColliders(support,{positions:p})[0].tree
+      const tree=bodyColliders(body,{positions:p})[0].tree
       project(tree,base,contacts,nightDesigns[item.type]?.clearance)
       if(applied){
         original.set(base)
@@ -329,7 +325,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }
     for(const [i,target] of pins)lift(i,target)
     if(drag)lift(drag.index,drag.target)
-    if(pins.size||drag)project(bodyColliders(support,{positions:p})[0].tree,positions,null,nightDesigns[item.type]?.clearance)
+    if(pins.size||drag)project(bodyColliders(body,{positions:p})[0].tree,positions,null,nightDesigns[item.type]?.clearance)
     publish()
   }
   function publish(){

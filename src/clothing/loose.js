@@ -16,7 +16,7 @@ import {createGarmentMaterial,updateGarmentMaterial} from './shader.js'
 // Share one snapshot and collider across all garments on the same body.
 const poses=new WeakMap()
 function collisionPose(body,frame){
-  if(body.dynamicPreview)return {colliders:[],version:0}
+  if(body.dynamicPreview)return {version:0}
   const {positions,triangles=body.triangles}=frame.refinement??frame
   let pose=poses.get(body)
   if(!pose||pose.triangles!==triangles||pose.positions.length!==positions.length){
@@ -29,7 +29,6 @@ function collisionPose(body,frame){
     pose.positions.set(positions)
     pose.version++
   }
-  pose.colliders=bodyColliders(body,{refinement:pose})
   return pose
 }
 
@@ -229,7 +228,7 @@ export function createLoose(body,item,frame,{refresh,layer=0,identity}={}){
         // attachments. Subdivide and shade once, after the NeDO bake.
         draw.mesh.geometry.attributes.position.array.set(cloth.positions)
       }else{
-        const tree=pose.colliders[0]?.tree
+        const tree=bodyColliders(body,{refinement:pose})[0]?.tree
         if(pattern.lap&&tree)clearLap(cloth.positions,tree,cloth.pinned)
         measurePattern(cloth,pattern.lap?.neutral??pattern.positions,tree)
         draw.sync(tree,layers)

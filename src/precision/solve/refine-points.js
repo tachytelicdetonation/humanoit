@@ -10,27 +10,51 @@ import {sweep} from './expression-sweep.js'
 
 const regions=new Set(['Cheeks','Forehead','Chin','Jaw'])
 
+function grid(points,cell){
+  const cells=new Map()
+  const key=(x,y,z)=>x+','+y+','+z
+  points.forEach((p,i)=>{
+    const k=key(Math.floor(p.x/cell),Math.floor(p.y/cell),Math.floor(p.z/cell))
+    let list=cells.get(k)
+    if(!list)cells.set(k,list=[])
+    list.push(i)
+  })
+  return {each(p,visit){
+    const x=Math.floor(p.x/cell),y=Math.floor(p.y/cell),z=Math.floor(p.z/cell)
+    for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
+      const list=cells.get(key(i,j,k))
+      if(list)for(const id of list)if(visit(id))return true
+    }
+    return false
+  }}
+}
+
 // Pick broad, coherent errors. Isolated spikes in a scan are poor targets.
 // Project onto the surface normal so tangential registration error does
 // not pull one feature sideways to meet another.
 function patches(rows,guards,budget,radius){
   const separation=radius*.5
   const ranked=[]
+  const near=grid(rows.map(r=>r.center),separation*1.000001),found=[]
   for(const row of rows){
     if(Math.abs(row.residual)<.1)continue
-    let sum=0,n=0
-    for(const other of rows)if(row.center.distanceToSquared(other.center)<separation**2){
-      sum+=other.residual;n++
-    }
+    found.length=0
+    near.each(row.center,id=>{
+      if(row.center.distanceToSquared(rows[id].center)<separation**2)found.push(id)
+    })
+    found.sort((a,b)=>a-b)
+    let sum=0
+    for(const id of found)sum+=rows[id].residual
+    const n=found.length
     if(n<5||sum*row.residual<=0)continue
     const score=Math.abs(sum/n)
     if(score>.08)ranked.push({row,score})
   }
   ranked.sort((a,b)=>b.score-a.score)
-  const selected=[]
+  const selected=[],blocked=grid(guards,radius*1.000001)
   for(const {row} of ranked){
     if(selected.some(s=>row.center.distanceToSquared(s.center)<separation**2))continue
-    if(guards.some(q=>row.center.distanceToSquared(q)<radius**2))continue
+    if(blocked.each(row.center,id=>row.center.distanceToSquared(guards[id])<radius**2))continue
     selected.push(row)
     if(selected.length>=budget)break
   }

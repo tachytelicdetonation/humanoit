@@ -56,9 +56,9 @@ function camera(yaw,tilt){
 
 // Double-sided depth raster. Clip the neck in world space even on tilted
 // views, so an oblique cut cannot masquerade as a chin or a shoulder.
-function render({geometry:g},q,{s,c,u,v},budget){
+function render({geometry:g},q,{s,c,u,v},budget,depth=new Float32Array(size*size)){
   const p=g.attributes.position.array,t=g.index.array
-  const depth=new Float32Array(size*size).fill(-Infinity)
+  depth.fill(-Infinity)
   let clipped=false
   for(let i=0;i<p.length;i+=3){
     const x=p[i],y=p[i+1]+5,z=p[i+2]+45,r=x*s+z*c
@@ -80,11 +80,15 @@ function render({geometry:g},q,{s,c,u,v},budget){
     if(x0>x1||y0>y1)continue
     budget.left-=(x1-x0+1)*(y1-y0+1)
     if(budget.left<0)throw Error('Excessive projection overlap')
-    for(let j=y0;j<=y1;j++)for(let k=x0;k<=x1;k++){
-      const f=((k-x)*by-(j-y)*bx)/det,h=((j-y)*ax-(k-x)*ay)/det
-      if(f< -1e-7||h< -1e-7||f+h>1.0000001)continue
-      const distance=z+f*(q[b+2]-z)+h*(q[d+2]-z),id=j*size+k
-      if(distance>depth[id]&&(mid-j)*v+distance*u-5>=floorY)depth[id]=distance
+    const zb=q[b+2]-z,zd=q[d+2]-z
+    for(let j=y0;j<=y1;j++){
+      const cj=(j-y)*bx,ej=(j-y)*ax
+      for(let k=x0;k<=x1;k++){
+        const dk=k-x,f=(dk*by-cj)/det,h=(ej-dk*ay)/det
+        if(f< -1e-7||h< -1e-7||f+h>1.0000001)continue
+        const distance=z+f*zb+h*zd,id=j*size+k
+        if(distance>depth[id]&&(mid-j)*v+distance*u-5>=floorY)depth[id]=distance
+      }
     }
   }
   return {depth,clipped}
@@ -122,15 +126,16 @@ function stats(groups){
 // Distance to the nearest silhouette pixel. A same-row comparison can
 // magnify a small shift arbitrarily near a tangent. First find horizontal
 // distances, then search only rows that can improve the current minimum.
-function outline(depth){
-  const ids=[],dx=new Uint16Array(depth.length)
+function outline(depth,store={}){
+  const dx=store.dx??=new Uint16Array(depth.length),all=store.ids??=new Int32Array(depth.length)
+  let count=0
   for(let y=0;y<size;y++){
     let gap=2*size
     for(let x=0;x<size;x++){
       const i=y*size+x
       if(Number.isFinite(depth[i])&&(!x||x===size-1||!Number.isFinite(depth[i-1])||
         !Number.isFinite(depth[i+1])||!Number.isFinite(depth[i-size])||!Number.isFinite(depth[i+size]))){
-        ids.push(i)
+        all[count++]=i
         gap=0
       }
       dx[i]=gap++
@@ -142,10 +147,12 @@ function outline(depth){
       dx[i]=gap++
     }
   }
-  return {ids,depth,distance(i){
+  return {ids:all.subarray(0,count),depth,distance(i){
     let best=dx[i]**2
     for(let j=1;j<size&&j*j<best;j++){
-      for(const k of [i-size*j,i+size*j])if(k>=0&&k<dx.length)best=Math.min(best,j*j+dx[k]**2)
+      const up=i-size*j,down=i+size*j
+      if(up>=0)best=Math.min(best,j*j+dx[up]**2)
+      if(down<dx.length)best=Math.min(best,j*j+dx[down]**2)
     }
     return Math.sqrt(best)
   }}
@@ -162,7 +169,7 @@ function curvature(d,i){
   return ((1+y*y)*xx-2*x*y*xy+(1+x*x)*yy)/(2*(1+x*x+y*y)**1.5)
 }
 
-function compare(scan,model,yaw,tilt,pixels){
+function compare(scan,model,yaw,tilt,pixels,silhouette=outline(scan.depth),store){
   const a=scan.depth,b=model.depth
   let curvatureSum=0,patches=0
   let union=0,common=0,sum=0,angle=0,normals=0,peak=null,edge=0,matched=0,missing=0,extra=0
@@ -197,7 +204,7 @@ function compare(scan,model,yaw,tilt,pixels){
       pixels[4*i+3]=255
     }
   }
-  const ref=outline(a),fit=outline(b)
+  const ref=silhouette,fit=outline(b,store)
   if(ref.ids.length&&fit.ids.length){
     for(const [source,target,sign] of [[fit,ref,1],[ref,fit,-1]]){
       for(const i of source.ids){
@@ -233,17 +240,18 @@ export function headOrbit(data,scan,positions,baseline,say=()=>{}){
   const q=new Float32Array(Math.max(...[scan,...meshes].map(b=>b.geometry.attributes.position.array.length)))
   const budget={left:250_000_000}
   const tiles=[]
+  const buffers=[0,1,2].map(()=>new Float32Array(size*size)),scanEdges={},meshEdges={}
   for(const [yaw,tilt] of views){
     if(tiles.length%7===0)say('Checking head views '+(tiles.length+1)+'–'+(tiles.length+7)+' of 42…')
-    const cam=camera(yaw,tilt),reference=render(scan,q,cam,budget)
-    const pixels=new Uint8ClampedArray(size*size*4)
+    const cam=camera(yaw,tilt),reference=render(scan,q,cam,budget,buffers[0])
+    const pixels=new Uint8ClampedArray(size*size*4),silhouette=outline(reference.depth,scanEdges)
     meshes.forEach((mesh,i)=>{
-      const projected=render(mesh,q,cam,budget)
+      const projected=render(mesh,q,cam,budget,buffers[1+i])
       if(yaw%90===0||tilt){
         sample(reference.depth,cam,mesh,groups[i].fromScan)
         sample(projected.depth,cam,scan,groups[i].toScan)
       }
-      rows[i].push(compare(reference,projected,yaw,tilt,mesh===fitted?pixels:null))
+      rows[i].push(compare(reference,projected,yaw,tilt,mesh===fitted?pixels:null,silhouette,meshEdges))
     })
     tiles.push(pixels)
   }

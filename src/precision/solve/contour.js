@@ -27,6 +27,7 @@ export function contourProbe(data,views,marks){
     const rot=new Quaternion().setFromEuler(new Euler(pitch,yaw,roll,'YXZ')).invert()
     const scale=636/height
     const list=marks.filter(m=>m.view===index)
+    const lines=edgeLines(edges)
     return (p,errors)=>{
       for(let i=0;i<HEAD;i++){
         v.fromArray(p,3*i).multiplyScalar(1000)
@@ -35,22 +36,68 @@ export function contourProbe(data,views,marks){
         xy[2*i]=310+(v.x+x)*scale
         xy[2*i+1]=318-(v.y+y)*scale
       }
-      for(const m of list){
-        const {x,y,nx,ny}=m
-        let best=-Infinity
-        for(let j=0;j<edges.length;j+=2){
-          const a=2*edges[j],b=2*edges[j+1]
-          const u=xy[a]-x,v=xy[a+1]-y,s=xy[b]-x,t=xy[b+1]-y
-          const l=v*nx-u*ny,r=t*nx-s*ny
-          if((l<0)===(r<0))continue
-          const f=l/(l-r),d=(u+(s-u)*f)*nx+(v+(t-v)*f)*ny
-          if(d>best)best=d
-        }
-        errors.push(best)
-      }
+      if(list.length)lines.index(xy)
+      for(const m of list)errors.push(lines.farthest(xy,m))
     }
   })
   return p=>{const errors=[];for(const probe of probes)probe(p,errors);return errors}
+}
+
+function edgeLines(edges){
+  const count=edges.length/2,size=64,pad=1e-6
+  const stamp=new Uint32Array(count),starts=new Int32Array(size*size+1),fill=new Int32Array(size*size)
+  let items=new Int32Array(count*4),mark=0,x0=0,y0=0,cell=1
+  const first=(lo,origin)=>Math.max(0,Math.floor((lo-origin)/cell-pad))
+  const last=(hi,origin)=>Math.min(size-1,Math.floor((hi-origin)/cell+pad))
+  function cover(xy,j,visit){
+    const a=2*edges[j],b=2*edges[j+1]
+    const i0=first(Math.min(xy[a],xy[b]),x0),i1=last(Math.max(xy[a],xy[b]),x0)
+    const k0=first(Math.min(xy[a+1],xy[b+1]),y0),k1=last(Math.max(xy[a+1],xy[b+1]),y0)
+    for(let k=k0;k<=k1;k++)for(let i=i0;i<=i1;i++)visit(k*size+i)
+  }
+  function index(xy){
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity
+    for(let j=0;j<edges.length;j++){
+      const a=2*edges[j],px=xy[a],py=xy[a+1]
+      if(px<minX)minX=px;if(px>maxX)maxX=px
+      if(py<minY)minY=py;if(py>maxY)maxY=py
+    }
+    x0=minX;y0=minY;cell=Math.max(maxX-minX,maxY-minY,1e-9)/size
+    starts.fill(0)
+    for(let j=0;j<edges.length;j+=2)cover(xy,j,c=>starts[c+1]++)
+    for(let c=0;c<size*size;c++)starts[c+1]+=starts[c]
+    if(items.length<starts[size*size])items=new Int32Array(starts[size*size])
+    fill.set(starts.subarray(0,size*size))
+    for(let j=0;j<edges.length;j+=2)cover(xy,j,c=>{items[fill[c]++]=j})
+  }
+  function farthest(xy,{x,y,nx,ny}){
+    if(++mark===0xffffffff){stamp.fill(0);mark=1}
+    let best=-Infinity
+    function test(c){
+      for(let q=starts[c];q<starts[c+1];q++){
+        const j=items[q],id=j>>1
+        if(stamp[id]===mark)continue
+        stamp[id]=mark
+        const a=2*edges[j],b=2*edges[j+1]
+        const u=xy[a]-x,v=xy[a+1]-y,s=xy[b]-x,t=xy[b+1]-y
+        const l=v*nx-u*ny,r=t*nx-s*ny
+        if((l<0)===(r<0))continue
+        const f=l/(l-r),d=(u+(s-u)*f)*nx+(v+(t-v)*f)*ny
+        if(d>best)best=d
+      }
+    }
+    if(!nx&&!ny||!edges.length)return best
+    const flat=Math.abs(nx)>=Math.abs(ny)
+    const slope=flat?ny/nx:nx/ny
+    for(let i=0;i<size;i++){
+      const lo=(flat?x0:y0)+i*cell,hi=lo+cell
+      const a=(flat?y:x)+(lo-(flat?x:y))*slope,b=(flat?y:x)+(hi-(flat?x:y))*slope
+      const origin=flat?y0:x0,k0=first(Math.min(a,b),origin),k1=last(Math.max(a,b),origin)
+      for(let k=k0;k<=k1;k++)test(flat?k*size+i:i*size+k)
+    }
+    return best
+  }
+  return {index,farthest}
 }
 
 // Keep the 3D fit as a prior. Reproject after every trial, since the

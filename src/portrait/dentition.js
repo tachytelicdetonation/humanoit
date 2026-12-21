@@ -230,12 +230,87 @@ function oralMaterial(){
   return {mat,light,shadow,wear}
 }
 
+function restNormals(shape){
+  const {positions:p,indices:t}=shape,sums=new Float64Array(p.length)
+  for(let k=0;k<t.length;k+=3){
+    const i=3*t[k],j=3*t[k+1],l=3*t[k+2]
+    const ax=p[j]-p[i],ay=p[j+1]-p[i+1],az=p[j+2]-p[i+2]
+    const bx=p[l]-p[i],by=p[l+1]-p[i+1],bz=p[l+2]-p[i+2]
+    const x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx
+    sums[i]+=x;sums[i+1]+=y;sums[i+2]+=z
+    sums[j]+=x;sums[j+1]+=y;sums[j+2]+=z
+    sums[l]+=x;sums[l+1]+=y;sums[l+2]+=z
+  }
+  return sums
+}
+function orient(e,sums,start,end,out){
+  const ax=e[5]*e[10]-e[6]*e[9],ay=e[6]*e[8]-e[4]*e[10],az=e[4]*e[9]-e[5]*e[8]
+  const bx=e[9]*e[2]-e[10]*e[1],by=e[10]*e[0]-e[8]*e[2],bz=e[8]*e[1]-e[9]*e[0]
+  const cx=e[1]*e[6]-e[2]*e[5],cy=e[2]*e[4]-e[0]*e[6],cz=e[0]*e[5]-e[1]*e[4]
+  for(let i=3*start;i<3*end;i+=3){
+    const u=sums[i],v=sums[i+1],w=sums[i+2]
+    const x=u*ax+v*bx+w*cx,y=u*ay+v*by+w*cy,z=u*az+v*bz+w*cz
+    const inv=1/(Math.sqrt(x*x+y*y+z*z)||1)
+    out[i]=x*inv;out[i+1]=y*inv;out[i+2]=z*inv
+  }
+}
+function bounds(a,start,end,box){
+  box.makeEmpty()
+  const {min,max}=box
+  for(let i=3*start;i<3*end;i+=3){
+    const x=a[i],y=a[i+1],z=a[i+2]
+    min.x=Math.min(min.x,x);min.y=Math.min(min.y,y);min.z=Math.min(min.z,z)
+    max.x=Math.max(max.x,x);max.y=Math.max(max.y,y);max.z=Math.max(max.z,z)
+  }
+  return box
+}
+function enclose(g,boxes){
+  const box=new T.Box3()
+  for(const b of boxes){
+    box.min.min(b.min)
+    box.max.max(b.max)
+  }
+  const sphere=g.boundingSphere??=new T.Sphere(),a=g.attributes.position.array,{center}=sphere
+  box.getCenter(center)
+  let radius=0
+  for(let i=0;i<a.length;i+=3){
+    const dx=center.x-a[i],dy=center.y-a[i+1],dz=center.z-a[i+2]
+    radius=Math.max(radius,dx*dx+dy*dy+dz*dz)
+  }
+  sphere.radius=Math.sqrt(radius)
+  if(g.boundingBox)g.boundingBox.copy(box)
+}
+function uploader(){
+  const states=new WeakMap()
+  function state(attr){
+    let s=states.get(attr)
+    if(!s){
+      states.set(attr,s={uploaded:-1,mine:-1,ranged:false})
+      attr.onUpload(function(){s.uploaded=this.version})
+    }
+    return s
+  }
+  return (attr,start,end,whole)=>{
+    const s=state(attr)
+    if(!whole&&(attr.version===s.uploaded||attr.version===s.mine&&s.ranged)){
+      attr.addUpdateRange(start,end-start)
+      s.ranged=true
+    }else{
+      attr.clearUpdateRanges()
+      s.ranged=false
+    }
+    attr.needsUpdate=true
+    s.mine=attr.version
+  }
+}
+
 export function dentition(group,head){
   const {mat,light,shadow,wear}=oralMaterial(),cavity=oralCavity(head.layout)
   const mesh=new T.Mesh(new T.BufferGeometry(),mat)
   mesh.name='Teeth';mesh.receiveShadow=true;group.add(mesh)
-  let key,appearance,shape,previous
-  const p=new T.Vector3(),cache={}
+  let key,appearance,shape,sums,layout,inputs,watched,whole=true
+  const p=new T.Vector3(),cache={},poses=[null,null],boxes=[0,1,2].map(()=>new T.Box3())
+  const faces=Uint32Array.from(cavity.index),upload=uploader()
   function restPoints(g,current){
     shadow.fit(g,shape)
     wear.value=current.dentition?.wear??0
@@ -249,6 +324,9 @@ export function dentition(group,head){
   function rebuild(current){
     const g=mesh.geometry
     shape=buildDentition(current.dentition,cache)
+    sums=restNormals(shape)
+    poses[0]=poses[1]=inputs=null
+    whole=true
     if(g.index){
       g.attributes.tissue.array.set(shape.tissue);g.attributes.tissue.needsUpdate=true
       restPoints(g,current)
@@ -272,13 +350,35 @@ export function dentition(group,head){
     }
     g.setIndex([...shape.indices,...cavity.index.map(i=>offset+i)])
   }
+  function moved(current){
+    if(layout!==current.layout){
+      layout=current.layout
+      watched=Uint32Array.from([...layout.jaws.flatMap(f=>f.ids),...cavity.ids])
+      inputs=null
+    }
+    const teeth=current.teeth
+    if(inputs){
+      let same=true
+      for(let i=0;i<watched.length&&same;i++){
+        const a=3*watched[i],b=3*i
+        same=teeth[a]===inputs[b]&&teeth[a+1]===inputs[b+1]&&teeth[a+2]===inputs[b+2]
+      }
+      if(same)return false
+    }
+    inputs??=new Float64Array(3*watched.length)
+    for(let i=0;i<watched.length;i++){
+      const a=3*watched[i]
+      inputs[3*i]=teeth[a];inputs[3*i+1]=teeth[a+1];inputs[3*i+2]=teeth[a+2]
+    }
+    return true
+  }
   return {
     update(current,look={}){
       if(!current)return
       const next=JSON.stringify(current.dentition??{})
       const slot=materialSlot(look,'Teeth'),style=JSON.stringify([look.creatorDental,slot])
       const g=mesh.geometry
-      if(next!==key){rebuild(current);key=next;previous=appearance=undefined}
+      if(next!==key){rebuild(current);key=next;appearance=undefined}
       if(style!==appearance){
         const strength=slot?.strength??0
         mat.roughness=T.MathUtils.lerp(.27,slot?.roughness??.27,strength)
@@ -287,14 +387,20 @@ export function dentition(group,head){
         appearance=style
       }
       light(current.anchor)
-      if(previous===current.teeth)return
-      previous=current.teeth
-      const dst=g.attributes.position.array
+      if(!moved(current))return
+      const dst=g.attributes.position.array,out=g.attributes.normal.array
       const jaws=posedJaws(current,current.teeth,shape)
       shadow.pose(jaws)
+      const offset=shape.positions.length/3,n=dst.length/3
+      let first=offset
       for(const [i,{start,end}] of shape.arches.entries()){
-        const m=jaws[i]
+        const m=jaws[i],e=m.elements,last=poses[i]
+        if(last&&e.every((v,k)=>v===last[k]))continue
+        poses[i]=Float64Array.from(e)
         for(let j=start*3;j<end*3;j+=3)p.fromArray(shape.positions,j).applyMatrix4(m).toArray(dst,j)
+        orient(e,sums,start,end,out)
+        bounds(dst,start,end,boxes[i])
+        first=Math.min(first,start)
       }
       let k=shape.positions.length
       const fit=tongueFit(current,current.teeth,jaws,shape)
@@ -302,11 +408,12 @@ export function dentition(group,head){
         fit(p,id).toArray(dst,k)
         k+=3
       }
-      g.attributes.position.needsUpdate=true
-      normals(dst,g.index.array,g.attributes.normal.array)
-      g.attributes.normal.needsUpdate=true
-      g.computeBoundingSphere()
-      if(g.boundingBox)g.computeBoundingBox()
+      normals(dst.subarray(3*offset),faces,out.subarray(3*offset))
+      bounds(dst,offset,n,boxes[2])
+      upload(g.attributes.position,3*first,3*n,whole)
+      upload(g.attributes.normal,3*first,3*n,whole)
+      whole=false
+      enclose(g,boxes)
     },
     dispose(){mesh.removeFromParent();mesh.geometry.dispose();mat.dispose()}
   }

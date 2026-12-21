@@ -80,7 +80,9 @@ export async function fitLips({data,head,rig=data.head,trace,image,measure,asymm
   abort()
   const {project,portrait}=lipProjection(rig,trace)
   const base=structuredClone(head)
-  const pose=h=>rig.apply({positions:data.anchor},h).positions
+  const exact=h=>rig.apply({positions:data.anchor},h).positions
+  const frozen={}
+  const pose=h=>rig.apply({positions:data.anchor},h,false,frozen).positions
   const reference=pose(base).slice(),pins=protectedPoints(rig,base)
   const safe=motionGuard(rig,data,base,true),hints=reliefHints(image,trace)
   const expr=typeof base.expression==='string'?allExpressionPresets[base.expression]?.values:base.expression
@@ -214,7 +216,7 @@ export async function fitLips({data,head,rig=data.head,trace,image,measure,asymm
       shown=iteration
       await notify(fresh?name+' · '+Math.min(iteration+1,iterations)+' / '+iterations:null)
     })
-    const positions=(measure||pose)(result.state.head)
+    const positions=(measure||exact)(result.state.head)
     const next=project(positions,result.state)
     if(next.error<=last.error+1e-6){
       observed=positions

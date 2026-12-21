@@ -258,7 +258,7 @@ export async function loadHead(data,options={}){
     if(key!==geometryKey){
       let fitted=fit(settings,preview)
       // Solve contacts in the fitted identity before applying expression.
-      const resting=toAnchor(anchor,db,fitted)
+      const restSource=fitted,resting=toAnchor(anchor,db,fitted)
       const restMouth=resting.subarray(3*HEAD,3*LEFT)
       const [upper,lower]=layout.jaws.map(j=>jawMatrix(j,restMouth))
       const closedFrame=upper.invert().multiply(lower).elements
@@ -267,7 +267,7 @@ export async function loadHead(data,options={}){
       // Bind to the resting surface before the lid or pose correctives run.
       const expr=typeof settings.expression==='string'?allExpressionPresets[settings.expression]?.values:settings.expression
       const simulate=settings.tissue===true&&!inspectTeeth&&browMuscles.some(([id])=>expr?.[id]>0)
-      const rest=simulate?toAnchor(anchor,db,fitted).subarray(0,LIDS*3):null
+      const rest=simulate?resting.subarray(0,LIDS*3):null
       const raw=inspectTeeth?new Float32Array(263):(simulate?jointsOnly:express)(settings,fitted,delta)
       const posing=closeLids(delta,socket.open,raw,socket)
       if(posing!==delta)fitted=fitVariants(db,posing,settings,imported)
@@ -283,7 +283,8 @@ export async function loadHead(data,options={}){
         pose=jointsOnly({expression:{smile:.62,stretch:spread,upperLip:clamp(.95+exposure,0,1),
           lowerLip:clamp(.897+exposure+.105*open,0,1),jawOpen:.052+.898*open+.092*open*(1-open)}})
       }else pose=styleSmile(db,raw,settings.smileStyle)
-      const posed=toAnchor(anchor,db,rig(fitted,posing,pose,undefined,undefined,settings.anatomy))
+      const skinned=rig(fitted,posing,pose,undefined,undefined,settings.anatomy)
+      const posed=skinned===restSource?resting.slice():toAnchor(anchor,db,skinned)
       const p=inspectTeeth?posed:compress(posed,raw,settings.smileCompression)
       if(simulate)volume.deform(rest,p.subarray(0,HEAD*3),expr)
       const part=(lo,hi)=>p.subarray(3*lo,hi===undefined?p.length:3*hi)

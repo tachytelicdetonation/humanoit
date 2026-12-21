@@ -15,6 +15,7 @@ import {expand,normals} from '../math/mesh.js'
 import {contactSurface} from './contact-surface.js'
 import {knitNormals} from './base-layer.js'
 import {eyePreview} from '../portrait/eye-preview.js'
+import {HEAD} from '../head/archive.js'
 import {hairStudio} from '../hair-studio/index.js'
 import {createStrandShadows} from '../hair-studio/strand-shadow.js'
 import * as T from 'three'
@@ -93,7 +94,47 @@ export async function createFigure(body) {
     mapped=contact.update(source,patch)
     mesh.geometry=neck.update(mapped,anime)
   }
-  function syncMapped(){
+  const uploads=new WeakMap()
+  function syncedRange(dst,lo,hi){
+    const state=uploads.get(dst)
+    if(dst.version===state.uploaded||dst.version===state.mine&&state.ranged){
+      dst.addUpdateRange(lo,hi-lo)
+      state.ranged=true
+    }else{
+      dst.clearUpdateRanges()
+      state.ranged=false
+    }
+    dst.needsUpdate=true
+    state.mine=dst.version
+  }
+  function syncedAll(dst){
+    const state=uploads.get(dst)
+    dst.clearUpdateRanges()
+    dst.needsUpdate=true
+    state.mine=dst.version
+    state.ranged=false
+  }
+  function partialSync(key,attr,dst,eyes){
+    const versions=eyes?.versions
+    if(!versions||eyes.full||dst.source!==attr.array||!(key in versions.before))return false
+    if(dst.sourceVersion!==versions.before[key]||attr.version!==versions.after[key])return false
+    const {offsets,ids}=split.userData.headSplit,stride=attr.itemSize,src=attr.array,out=dst.array
+    let lo=Infinity,hi=-1
+    const copy=v=>{
+      for(let n=offsets[v];n<offsets[v+1];n++){
+        const i=ids[n],a=i*stride,b=v*stride
+        for(let c=0;c<stride;c++)out[a+c]=src[b+c]
+        if(i<lo)lo=i
+        if(i>hi)hi=i
+      }
+    }
+    if(key==='pigment')for(let v=0;v<HEAD;v++)copy(v)
+    else for(let n=0;n<eyes.count;n++)copy(eyes.vertices[n])
+    dst.sourceVersion=attr.version
+    if(hi>=lo)syncedRange(dst,lo*stride,(hi+1)*stride)
+    return true
+  }
+  function syncMapped(eyes){
     surface.animeNormals(geometry.attributes.normal,geometry.attributes.position)
     const bodyUVs=surface.uniforms.bodyDetailMap.value&&mesh.material===surface.material&&surface.uniforms.clayMode.value===0
     if(!(bodyUVs||surface.overrides.enabled||surface.makeup.enabled||slotUVs)||body.engine!=='epic'){return show(geometry)}
@@ -105,21 +146,31 @@ export async function createFigure(body) {
       split.setAttribute('uv',new T.BufferAttribute(uv,2))
       if(body.tileUV)split.setAttribute('tileUV',new T.BufferAttribute(body.tileUV,2))
       split.userData.toWelded=indices
+      const offsets=new Uint32Array(HEAD+1)
+      for(let i=0;i<indices.length;i++)if(indices[i]<HEAD)offsets[indices[i]+1]++
+      for(let v=0;v<HEAD;v++)offsets[v+1]+=offsets[v]
+      const ids=new Uint32Array(offsets[HEAD]),fill=offsets.slice(0,-1)
+      for(let i=0;i<indices.length;i++)if(indices[i]<HEAD)ids[fill[indices[i]]++]=i
+      split.userData.headSplit={offsets,ids}
     }
     for(const [key,attr] of Object.entries(geometry.attributes)){
       let dst=split.attributes[key]
       const stride=attr.itemSize
       if(!dst){
         dst=new T.BufferAttribute(new attr.array.constructor(indices.length*stride),stride,attr.normalized)
+        const state={uploaded:-1,mine:-1,ranged:false}
+        uploads.set(dst,state)
+        dst.onUpload(function(){state.uploaded=this.version})
         split.setAttribute(key,dst)
       }else if(dst.sourceVersion===attr.version&&dst.source===attr.array)continue
+      else if(partialSync(key,attr,dst,eyes))continue
       if(stride===3)expand(attr.array,indices,dst.array)
       else for(let j=0,k=0;j<indices.length;j++){
         const s=indices[j]*stride
         for(let c=0;c<stride;c++)dst.array[k++]=attr.array[s+c]
       }
       if(key==='optics'&&body.lining)for(let i=0;i<indices.length;i++)dst.setZ(i,body.lining[i])
-      dst.sourceVersion=attr.version;dst.source=attr.array;dst.needsUpdate=true
+      dst.sourceVersion=attr.version;dst.source=attr.array;syncedAll(dst)
     }
     split.boundingSphere=geometry.boundingSphere
     split.boundingBox=geometry.boundingBox
@@ -135,7 +186,7 @@ export async function createFigure(body) {
       preview??=eyePreview(body,geometry,portrait,current,settings)
       preview.update(sample)
     }
-    syncMapped()
+    syncMapped(preview?.changes)
     return true
   }
   function fittedNormals(source,tailored){

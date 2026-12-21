@@ -5,6 +5,7 @@ import {pinnedVertices} from './sculpt.js'
 import {frameVertices} from './projection.js'
 
 export const smoothRegions=['cheeks','chin','forehead']
+const radii=[5.2,7.5,9]
 const origin=3*JOINTS
 const percent=v=>clamp(Number(v)||0,0,100)
 export const maxRelaxMm=3
@@ -118,7 +119,15 @@ function pass(p,triangles,rows,sigma){
   const radius=2.9*sigma
   const buckets=new Map()
   const cell=j=>Math.floor(p[j]/radius)+256*Math.floor(p[j+1]/radius)+65536*Math.floor(p[j+2]/radius)
+  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity]
+  for(const {id} of rows)for(let c=0;c<3;c++){
+    const v=p[3*id+c]
+    if(v<lo[c])lo[c]=v
+    if(v>hi[c])hi[c]=v
+  }
+  for(let c=0;c<3;c++){lo[c]-=1.0001*radius;hi[c]+=1.0001*radius}
   for(let j=0;j<p.length;j+=3){
+    if(p[j]<lo[0]||p[j]>hi[0]||p[j+1]<lo[1]||p[j+1]>hi[1]||p[j+2]<lo[2]||p[j+2]>hi[2])continue
     const key=cell(j)
     if(!buckets.has(key))buckets.set(key,[])
     buckets.get(key).push(j)
@@ -186,12 +195,10 @@ export function smoothingLayer(db,anchor,triangles){
         p[i+c]=1000*anchor[i+c]+k*(m[a]*delta[j]+m[a+1]*delta[j+1]+m[a+2]*delta[j+2])
       }
     }
-    const buffers=[p]
-    for(const radius of [5.2,7.5,9]){
-      p=pass(p,triangles,rows,radius)
-      buffers.push(p)
-    }
-    source=delta;levels=buffers
+    source=delta;levels=[p]
+  }
+  function extend(field,level){
+    while(field.length<=level)field.push(pass(field.at(-1),triangles,rows,radii[field.length-1]))
   }
   function regional(delta,layer,pins,fieldState){
     if(!layer||!smoothRegions.some(k=>percent(layer[k]))&&!layer.paint)return delta
@@ -200,15 +207,22 @@ export function smoothingLayer(db,anchor,triangles){
     // A committed fit always derives its own levels from the final shape.
     if(!fieldState.levels&&delta!==source)prepare(delta)
     const field=fieldState.levels??=levels
-    const out=delta.slice()
-    for(const row of rows){
+    const out=delta.slice(),amounts=new Float64Array(rows.length)
+    let deepest=0
+    for(const [k,row] of rows.entries()){
       const {id}=row
       if(pins.has(id))continue
-      const base=regionalStrength(layer,row)
-      const t=percent(base+(Number(layer.paint?.[id])||0))*.03
+      const t=amounts[k]=percent(regionalStrength(layer,row)+(Number(layer.paint?.[id])||0))*.03
+      if(!t)continue
+      const l=Math.min(2,Math.floor(t))
+      deepest=Math.max(deepest,t>l?l+1:l)
+    }
+    extend(field,deepest)
+    for(const [k,row] of rows.entries()){
+      const {id}=row,t=amounts[k]
       if(!t)continue
       const i=3*id,l=Math.min(2,Math.floor(t)),a=field[l],b=field[l+1]
-      const offset=j=>a[j]+(b[j]-a[j])*(t-l)-field[0][j]
+      const offset=t>l?j=>a[j]+(b[j]-a[j])*(t-l)-field[0][j]:j=>a[j]-field[0][j]
       v.set(offset(i),offset(i+1),offset(i+2)).multiplyScalar(.1/db.mask[id]).applyMatrix3(inverse)
       out[origin+i]+=v.x;out[origin+i+1]+=v.y;out[origin+i+2]+=v.z
     }

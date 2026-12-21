@@ -4,7 +4,7 @@ import {allPresets} from '../../head/catalog.js'
 import {adjusted,sliders,displaced,protectedPoints} from './parameters.js'
 import {folded,fitSamples,validationStats,regionalRegressions} from './fit.js'
 import {measureSurface,point} from './surface.js'
-import {projectedAreas,sweep} from './expression-sweep.js'
+import {projectedAreas,sweep,sweepReferences} from './expression-sweep.js'
 
 const id=p=>p.side?p.side+'.'+p.key:p.key
 const target=.10 // a margin above the sweep's projected area threshold of .07
@@ -28,8 +28,9 @@ export function editedEyes(base,head){
 
 export function guardMotion({data,pose,head,bvh,rig,sampleHead,changes,onSweep}){
   const evaluate=h=>rig.apply({positions:data.anchor},h).head.anchor
+  const baseline=sweepReferences(evaluate,sampleHead)
   const motion=h=>{
-    const result=sweep(data.triangles,evaluate,sampleHead,h)
+    const result=sweep(data.triangles,evaluate,sampleHead,h,'blink',baseline)
     onSweep?.(h,result)
     return result
   }
@@ -57,7 +58,7 @@ export function guardMotion({data,pose,head,bvh,rig,sampleHead,changes,onSweep})
   for(let round=0;round<6&&current.flags.length;round++){
     const {expression,min}=current.worst
     const local=h=>evaluate({...h,expression,rawExpression:{}})
-    const reference=local(sampleHead).slice()
+    const reference=baseline.reference(expression)
     const oldLoss=loss(pose(h))
     let best
     // Search a single failing pose cheaply, then sweep the winning step

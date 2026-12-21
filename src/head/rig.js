@@ -98,37 +98,99 @@ export function createRig(db,anchor){
     return new Quaternion().setFromEuler(euler.set(bindLocal[j]*DEG,bindLocal[j+1]*DEG,bindLocal[j+2]*DEG))
   })
   const channels=new Float32Array(JOINTS*9)
+  const zero=new Float32Array(JOINTS*9)
+  const bound={key:null,version:0,transforms:new Float64Array(JOINTS*12),world:matrices.map(()=>new Matrix4())}
+  const dirty=new Uint8Array(JOINTS)
+  const vertexCount=skinOffsets.length-1
+  const jointStarts=new Uint32Array(JOINTS+1)
+  for(let j=0;j<skinOffsets[vertexCount];j++)jointStarts[skinIds[j]+1]++
+  for(let i=0;i<JOINTS;i++)jointStarts[i+1]+=jointStarts[i]
+  const jointVertices=new Uint32Array(skinOffsets[vertexCount])
+  {
+    const fill=jointStarts.slice(0,-1)
+    for(let v=0;v<vertexCount;v++)for(let j=skinOffsets[v];j<skinOffsets[v+1];j++)jointVertices[fill[skinIds[j]]++]=v
+  }
+  const touched=new Uint32Array(vertexCount)
+  let pass=0,dirtyCount=0
+  const skinned={version:-1,valid:new Uint8Array(vertexCount),input:new Float64Array(3*vertexCount),output:new Float64Array(3*vertexCount)}
+  function compose(i,local,d,unit,delta,worlds,out){
+    const j=i*9,k=3*i,p=parents[i]
+    const r=bindRot
+    position.set(local[j]+d[j],local[j+1]+d[j+1],local[j+2]+d[j+2])
+    q.setFromEuler(euler.set(d[j+3]*unit,d[j+4]*unit,d[j+5]*unit))
+    rotation.multiplyQuaternions(bind[i],q)
+    scale.set(1+d[j+6],1+d[j+7],1+d[j+8])
+    const world=worlds[i].compose(position,rotation,scale)
+    if(i)world.premultiply(dirty[p]?matrices[p]:bound.world[p])
+    const e=world.elements
+    for(let axis=0;axis<3;axis++){
+      const h=12*i+axis*4
+      for(let c=0;c<3;c++){
+        const z=j+c*3
+        out[h+c]=e[axis]*r[z]+e[axis+4]*r[z+1]+e[axis+8]*r[z+2]
+      }
+      out[h+3]=e[12+axis]-out[h]*(bindOrigin[k]+delta[k])
+        -out[h+1]*(bindOrigin[k+1]+delta[k+1])-out[h+2]*(bindOrigin[k+2]+delta[k+2])
+    }
+  }
+  function prepare(delta){
+    const key=bound.key
+    let same=!!key
+    if(same)for(let i=0;i<key.length;i++)if(key[i]!==delta[i]){same=false;break}
+    if(same)return
+    bound.key=Float64Array.from(delta.subarray?delta.subarray(0,JOINTS*3):delta.slice(0,JOINTS*3))
+    bound.version++
+    const local=fittedBind(db,delta)
+    dirty.fill(0)
+    for(let i=0;i<JOINTS;i++)compose(i,local,zero,DEG,delta,bound.world,bound.transforms)
+    bound.local=local
+  }
   function palette(delta,raw,calibrated,anatomy){
     const unit=calibrated?1:DEG
-    const d=calibrated??evaluateChannels(db,raw,channels,anatomy),local=fittedBind(db,delta)
+    const d=calibrated??evaluateChannels(db,raw,channels,anatomy)
+    prepare(delta)
+    let count=0
     for(let i=0;i<JOINTS;i++){
-      const j=i*9,k=3*i,p=parents[i]
-      const r=bindRot
-      position.set(local[j]+d[j],local[j+1]+d[j+1],local[j+2]+d[j+2])
-      q.setFromEuler(euler.set(d[j+3]*unit,d[j+4]*unit,d[j+5]*unit))
-      rotation.multiplyQuaternions(bind[i],q)
-      scale.set(1+d[j+6],1+d[j+7],1+d[j+8])
-      const world=matrices[i].compose(position,rotation,scale)
-      if(i)world.premultiply(matrices[p])
-      const e=world.elements
-      for(let axis=0;axis<3;axis++){
-        const h=12*i+axis*4
-        for(let c=0;c<3;c++){
-          const z=j+c*3
-          transforms[h+c]=e[axis]*r[z]+e[axis+4]*r[z+1]+e[axis+8]*r[z+2]
-        }
-        transforms[h+3]=e[12+axis]-transforms[h]*(bindOrigin[k]+delta[k])
-          -transforms[h+1]*(bindOrigin[k+1]+delta[k+1])-transforms[h+2]*(bindOrigin[k+2]+delta[k+2])
-      }
+      const j=i*9
+      let moved=i>0&&dirty[parents[i]]
+      for(let c=0;!moved&&c<9;c++)if(d[j+c]!==0)moved=1
+      dirty[i]=moved?1:0
+      if(moved)count++
     }
+    dirtyCount=count
+    if(count<JOINTS)transforms.set(bound.transforms)
+    for(let i=0;i<JOINTS;i++)if(dirty[i])compose(i,bound.local,d,unit,delta,matrices,transforms)
     return transforms
   }
   function pose(native,delta,raw,out,calibrated,anatomy){
     if(!calibrated&&!raw.some(Boolean))return native
     out??=new Float32Array(native.length)
     const m=palette(delta,raw,calibrated,anatomy)
+    if(4*dirtyCount>JOINTS){
+      for(let v=0,k=0;k<out.length;v++,k+=3){
+        const x=native[k],y=native[k+1],z=native[k+2]
+        let a=0,b=0,c=0
+        for(let j=skinOffsets[v];j<skinOffsets[v+1];j++){
+          const w=skinWeights[j],o=skinIds[j]*12
+          a+=w*(m[o]*x+m[o+1]*y+m[o+2]*z+m[o+3])
+          b+=w*(m[o+4]*x+m[o+5]*y+m[o+6]*z+m[o+7])
+          c+=w*(m[o+8]*x+m[o+9]*y+m[o+10]*z+m[o+11])
+        }
+        out[k]=a;out[k+1]=b;out[k+2]=c
+      }
+      return out
+    }
+    const {valid,input,output}=skinned
+    if(skinned.version!==bound.version){valid.fill(0);skinned.version=bound.version}
+    if(++pass===0xffffffff){touched.fill(0);pass=1}
+    for(let i=0;i<JOINTS;i++)if(dirty[i])for(let j=jointStarts[i];j<jointStarts[i+1];j++)touched[jointVertices[j]]=pass
     for(let v=0,k=0;k<out.length;v++,k+=3){
       const x=native[k],y=native[k+1],z=native[k+2]
+      const clean=touched[v]!==pass
+      if(clean&&valid[v]&&input[k]===x&&input[k+1]===y&&input[k+2]===z){
+        out[k]=output[k];out[k+1]=output[k+1];out[k+2]=output[k+2]
+        continue
+      }
       let a=0,b=0,c=0
       for(let j=skinOffsets[v];j<skinOffsets[v+1];j++){
         const w=skinWeights[j],o=skinIds[j]*12
@@ -137,6 +199,11 @@ export function createRig(db,anchor){
         c+=w*(m[o+8]*x+m[o+9]*y+m[o+10]*z+m[o+11])
       }
       out[k]=a;out[k+1]=b;out[k+2]=c
+      if(clean&&v<vertexCount){
+        valid[v]=1
+        input[k]=x;input[k+1]=y;input[k+2]=z
+        output[k]=a;output[k+1]=b;output[k+2]=c
+      }
     }
     return out
   }
@@ -202,6 +269,5 @@ export function createRig(db,anchor){
     }
     return out
   }
-  const zero=new Float32Array(JOINTS*9)
   return pose
 }

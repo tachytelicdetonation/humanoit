@@ -30,7 +30,7 @@ export function projectedAreas(triangles,control,candidate){
   return {measured,degenerate,low,reversed,min,vertices}
 }
 
-export function sweep(triangles,evaluate,baseline,candidate,channel='blink'){
+export function sweepReferences(evaluate,baseline,channel='blink'){
   const control=expressions.find(c=>c.id===channel)
   if(!control)throw Error('Unknown expression channel '+channel)
   const poses=[]
@@ -39,12 +39,17 @@ export function sweep(triangles,evaluate,baseline,candidate,channel='blink'){
   poses.push('smile','laugh','teeth','surprise','concern','browQuery','browFurrow',
     {blinkL:1},{blinkR:1},{squint:.7,smile:.5},{smile:.8,blink:1,jawOpen:.4},
     {lookX:-.75},{lookX:.75},{lookY:-.75},{lookY:.75},{jawOpen:.65})
-  const run=(head,expression)=>evaluate({...head,expression,rawExpression:{}})
-  const references=poses.map(expr=>run(baseline,expr).slice())
+  const references=poses.map(expression=>evaluate({...baseline,expression,rawExpression:{}}).slice())
+  return {channel,poses,steps,references,reference:expression=>references[poses.indexOf(expression)]}
+}
+
+export function sweep(triangles,evaluate,baseline,candidate,channel='blink',prepared=sweepReferences(evaluate,baseline,channel)){
+  if(prepared.channel!==channel)throw Error('Mismatched expression references '+channel)
+  const {poses,steps,references}=prepared
   const flags=[]
   let worst,flaggedSteps=0
   for(const [i,expression] of poses.entries()){
-    const row={expression,...projectedAreas(triangles,references[i],run(candidate,expression))}
+    const row={expression,...projectedAreas(triangles,references[i],evaluate({...candidate,expression,rawExpression:{}}))}
     if(!worst||row.min<worst.min)worst=row
     if(row.low){
       if(i<steps)flaggedSteps++
